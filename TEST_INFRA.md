@@ -1,40 +1,48 @@
-# E2E Test Infra: AIDAR Milestone 5 Core
+# E2E Test Infra: Distributed ML Lifecycle & Adapters
 
 ## Test Philosophy
-- Opaque-box, requirement-driven. Derives test cases directly from `ORIGINAL_REQUEST.md`.
-- Zero coupling to Blender runtime (`bpy`).
-- Methodology: Category-Partition + Boundary Value Analysis (BVA) + Pairwise Combinatorial + Real-World M4 Workloads.
+- Opaque-box, requirement-driven. Derived strictly from `ORIGINAL_REQUEST.md`.
+- Zero artificial metric bonuses: pure empirical validation via forward pass inference on held-out validation sets.
+- Strict anti-blind averaging: model delta aggregation starting from identical synchronized checkpoints.
+- Methodology: Category-Partition + Boundary Value Analysis (BVA) + Pairwise Combinatorial + Real-World Workloads.
 
 ## Feature Inventory
-| # | Feature | Source (Requirement) | Tier 1 | Tier 2 | Tier 3 | Tier 4 |
-|---|---------|----------------------|:------:|:------:|:------:|:------:|
-| 1 | Content-Addressed Storage & Split-Hash | ORIGINAL_REQUEST R1 | 6 | 2 | 2 | 1 |
-| 2 | SQLite Metadata Index & WAL | ORIGINAL_REQUEST R2 | 6 | 2 | 2 | 1 |
-| 3 | O(A) Set-Difference Resolver & Metrics | ORIGINAL_REQUEST R3 | 6 | 2 | 1 | 2 |
-| 4 | LRU Eviction & Quota Enforcer | ORIGINAL_REQUEST R4 | 6 | 2 | 2 | 1 |
-| 5 | Chunked Streaming & Bounded RAM | ORIGINAL_REQUEST R4 | 6 | 1 | 1 | 1 |
-| 6 | Integrity Verification & Self-Healing | ORIGINAL_REQUEST R4 | 6 | 1 | 2 | 1 |
+| # | Feature | Source (Requirement) | Tier 1 | Tier 2 | Tier 3 |
+|---|---------|----------------------|:------:|:------:|:------:|
+| 1 | Zero Artificial Metric Bonuses | ORIGINAL_REQUEST R1 | 5 | 5 | ✓ |
+| 2 | Anti-Blind Averaging & Synchronized Checkpoints | ORIGINAL_REQUEST R1 | 5 | 5 | ✓ |
+| 3 | Strict Honesty in Paradigms | ORIGINAL_REQUEST R1 | 5 | 5 | ✓ |
+| 4 | Real Multimodal Datasets (Audio & 3D Geometry) | ORIGINAL_REQUEST R1 | 5 | 5 | ✓ |
+| 5 | 10-Step Lifecycle Pipeline | ORIGINAL_REQUEST R2 | 5 | 5 | ✓ |
+| 6 | Dynamic Worker Failure Recovery | ORIGINAL_REQUEST R2 | 5 | 5 | ✓ |
+| 7 | RVC Platform Adapter & Runner | ORIGINAL_REQUEST R3 | 5 | 5 | ✓ |
+| 8 | Kohya Platform Adapter | ORIGINAL_REQUEST R3 | 5 | 5 | ✓ |
+| 9 | ComfyUI Platform Adapter & Runner | ORIGINAL_REQUEST R3 | 5 | 5 | ✓ |
+| 10 | Voicebox Platform Adapter & Runner | ORIGINAL_REQUEST R3 | 5 | 5 | ✓ |
+| 11 | Custom Python ML SDK | ORIGINAL_REQUEST R3 | 5 | 5 | ✓ |
+| 12 | Runtime Constraints & Spawn Safety | ORIGINAL_REQUEST R2, R4 | 5 | 5 | ✓ |
 
 ## Test Architecture
-- **Test Runners**: `pytest tests/test_cache_store.py tests/test_cache_adversarial.py -v`
-- **Pass/Fail Semantics**: All tests must exit with code 0. Zero warnings treated as fatal if configured with `-W error`.
-- **Directory Layout**:
-  - `tests/test_cache_store.py`: Tiers 1-4 functional and integration tests.
-  - `tests/test_cache_adversarial.py`: Corruption simulation (C1-C10), concurrency, memory bounding, and AST decoupling tests.
+- **Test Runners**:
+  - `pytest tests/unit/adapters/test_ml_lifecycle.py -v`
+  - `pytest tests/unit/adapters/test_ml_training_universal.py -v`
+  - `pytest tests/integration/adapters/test_ml_e2e_adversarial.py -v`
+  - Complete suite: `pytest tests/unit/adapters tests/integration/adapters -v`
+- **Pass/Fail Semantics**: All tests must exit with code 0. Zero test failures, zero regressions.
+- **Environment Bridging**: System Python site-packages bridged via `PYTHONPATH` or `pyvenv.cfg` for CPU-only PyTorch and NumPy support.
 
 ## Real-World Application Scenarios (Tier 4)
 | # | Scenario | Features Exercised | Complexity |
 |---|----------|--------------------|------------|
-| 1 | Cold Start M4 Scene Distribution | CAS, Index, Resolver, Metrics | Medium |
-| 2 | Warm Start Incremental Frames Distribution | Resolver, Metrics, CAS Dedup | Medium |
-| 3 | Multi-Worker Inventory Locality Optimization | Multi-Cache Resolver, Metrics | High |
-| 4 | High-Throughput Texture Stream Churn | LRU Eviction, Chunking, Index | High |
-| 5 | Network Drop & Interrupted Stream Recovery | Atomic Ingest, Self-Healing | High |
-| 6 | Multi-Camera Asset Deduplication & Savings | Dedup, Hit/Miss Resolver, Metrics | Medium |
+| 1 | Heterogeneous Cluster Multi-Worker Collaborative Training | F1, F2, F3, F5, F11 | High |
+| 2 | Mid-Round Worker Crash & Automatic Shard Reassignment | F5, F6, F11 | High |
+| 3 | Real Acoustic Audio Feature Slicing and VITS Generator Training | F4, F7, F10 | Medium |
+| 4 | 3D Ray-Tracing Geometry Feature Extraction & Surface Training | F4, F5, F11 | Medium |
+| 5 | ComfyUI High-Throughput Batch Generation Dispatch | F3, F9, F12 | Medium |
+| 6 | Low-RAM Worker Micro-Batching & Adapter Injection | F5, F8, F11, F12 | High |
 
 ## Coverage Thresholds
-- **Tier 1 (Feature Coverage)**: 36 test cases (6 per feature).
-- **Tier 2 (Boundary & Corner)**: 10 test cases.
-- **Tier 3 (Cross-Feature Combinations)**: 8 test cases.
-- **Tier 4 (Real-World Workloads)**: 6 test cases.
-- **Total Minimum Target**: 60 test cases across `test_cache_store.py` and `test_cache_adversarial.py`.
+- Tier 1: ≥5 per feature (Total ≥ 60)
+- Tier 2: ≥5 per feature where boundaries exist (Total ≥ 60)
+- Tier 3: pairwise coverage of major feature interactions (Total ≥ 12)
+- Tier 4: ≥6 realistic application scenarios

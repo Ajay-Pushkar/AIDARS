@@ -8,6 +8,7 @@ Strict Honesty & Stage Partitioning:
 """
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from typing import Any, Dict, List, Optional, Sequence
@@ -119,9 +120,49 @@ class RVCAdapter(ApplicationAdapter):
     def build_execution_spec(self, workload: WorkloadSpec) -> ExecutionSpec:
         p = workload.parameters or {}
         stage = p.get("stage", "extract_f0")
-        args = ["-m", f"aidars.adapters.ml_training.platforms.rvc_runner", f"--stage={stage}"]
-        return ExecutionSpec(command="python", args=args, env={"AIDAR_PLATFORM": "rvc"})
+        args = ["-m", "aidars.adapters.ml_training.platforms.rvc_runner", f"--stage={stage}"]
+        env = {
+            "AIDAR_PLATFORM": "rvc",
+            "AIDAR_PARAMS_JSON": json.dumps(p),
+        }
+        timeout = workload.estimated_duration_seconds * 3.0 if workload.estimated_duration_seconds else 300.0
+        return ExecutionSpec(
+            command="python",
+            executable="python",
+            args=args,
+            env=env,
+            timeout_seconds=timeout,
+        )
 
     def describe_expected_outputs(self, workload: WorkloadSpec) -> OutputVerificationPolicy:
+        p = workload.parameters or {}
+        stage = p.get("stage", "extract_f0")
+        if stage == "slice":
+            audio_files = p.get("audio_files", [])
+            return OutputVerificationPolicy(
+                expected_output_count=max(1, len(audio_files)),
+                expected_extensions=[".wav"],
+            )
+        elif stage == "extract_f0":
+            audio_files = p.get("audio_files", [])
+            return OutputVerificationPolicy(
+                expected_output_count=max(1, len(audio_files)),
+                expected_extensions=[".npy"],
+            )
+        elif stage == "hubert":
+            return OutputVerificationPolicy(
+                expected_output_count=1,
+                expected_extensions=[".npy"],
+            )
+        elif stage == "train":
+            return OutputVerificationPolicy(
+                expected_output_count=1,
+                expected_extensions=[".pth", ".pt"],
+            )
+        elif stage == "preprocess":
+            return OutputVerificationPolicy(
+                expected_output_count=1,
+                expected_extensions=[".wav", ".npy"],
+            )
         return OutputVerificationPolicy(expected_output_count=1)
 

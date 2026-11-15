@@ -590,3 +590,200 @@ def test_aidar_ml_sdk_facade():
     assert AidarMLSDK.SynchronizedDataLoader is AidarSynchronizedDataLoader
     assert AidarMLSDK.ModelParallelPipeline is AidarModelParallelPipeline
     assert AidarMLSDK.ValidationGate is AidarValidationGate
+
+
+# ============================================================================
+# 7. Additional Verification Tests for Complete Lifecycle Steps & Edge Cases
+# ============================================================================
+
+def test_real_wav_acoustic_feature_extraction():
+    """Verify acoustic feature extraction from real .wav file with strict 80/20 split."""
+    wav_path = "my_test_results/ml_normal/normal_trained_voice.wav"
+    if not os.path.exists(wav_path):
+        pytest.skip(f"Test audio file {wav_path} not found")
+
+    train_data, val_data = create_acoustic_multimodal_dataset(
+        sample_count=100,
+        n_features=24,
+        wav_path=wav_path,
+    )
+    X_train, y_train = train_data
+    X_val, y_val = val_data
+
+    # Exact 80% train / 20% val split
+    assert len(X_train) == 80
+    assert len(X_val) == 20
+    assert len(y_train) == 80
+    assert len(y_val) == 20
+
+    assert X_train.shape == (80, 24)
+    assert X_val.shape == (20, 24)
+    assert np.isfinite(X_train).all()
+    assert np.isfinite(X_val).all()
+    assert float(np.mean(X_train)) > 0.0
+
+
+def test_partition_workload_power_proportional():
+    """Verify Step 4: Proportional partitioning by throughput score and dual signature support."""
+    orchestrator = MLLifecycleOrchestrator()
+    w_fast = make_test_worker("fast-node", cores=16, ram_gb=32.0, has_gpu=True, vram_gb=12.0)
+    w_slow = make_test_worker("slow-node", cores=4, ram_gb=8.0, has_gpu=False)
+
+    # 1. Dictionary partitions signature
+    partitions = orchestrator.partition_workload(
+        workload_data=list(range(1000)),
+        active_workers=[w_fast, w_slow],
+        strategy=DistributionStrategy.DATA_PARALLEL,
+        total_samples=1000,
+    )
+    assert len(partitions) == 2
+    assert partitions[0]["worker_id"] == "fast-node"
+    assert partitions[1]["worker_id"] == "slow-node"
+    assert partitions[0]["start_ratio"] == 0.0
+    assert partitions[1]["end_ratio"] == 1.0
+    assert partitions[0]["end_ratio"] == partitions[1]["start_ratio"]
+    # Fast GPU worker must receive higher share of samples than slow CPU worker
+    assert partitions[0]["sample_count"] > partitions[1]["sample_count"]
+    assert partitions[0]["sample_count"] + partitions[1]["sample_count"] == 1000
+
+    # 2. WorkloadSpec list signature
+    insp = orchestrator.inspect_requirements(
+        detection=orchestrator.detect_workload("python train.py"),
+        active_workers=[w_fast, w_slow],
+        request={"dataset_count": 2000},
+    )
+    specs = orchestrator.partition_workload(
+        strategy_or_data=DistributionStrategy.FEDERATED_LEARNING,
+        workers_or_active=[w_fast, w_slow],
+        inspection_or_strategy=insp,
+        script_path="train.py",
+    )
+    assert isinstance(specs, list)
+    assert len(specs) == 2
+    assert isinstance(specs[0], WorkloadSpec)
+    assert specs[0].parameters["worker_id"] == "fast-node"
+    assert specs[1].parameters["worker_id"] == "slow-node"
+
+
+def test_dispatch_to_workers_staging_and_specs():
+    """Verify Step 5: Dispatching pinned WorkloadSpecs and CAS staging."""
+    orchestrator = MLLifecycleOrchestrator()
+    partitions = [
+        {"shard_index": 0, "worker_id": "node-0", "start_ratio": 0.0, "end_ratio": 0.5, "sample_count": 500},
+        {"shard_index": 1, "worker_id": "node-1", "start_ratio": 0.5, "end_ratio": 1.0, "sample_count": 500},
+    ]
+
+    specs = orchestrator.dispatch_to_workers(
+        job_id="job-dispatch-test",
+        partitions=partitions,
+        strategy=DistributionStrategy.FEDERATED_LEARNING,
+    )
+    assert len(specs) == 2
+    assert specs[0].job_id == "job-dispatch-test"
+    assert specs[0].parameters["worker_id"] == "node-0"
+    assert specs[0].parameters["execution_paradigm"] == DistributionStrategy.FEDERATED_LEARNING.value
+
+    # Test CAS staging signature
+    class MockCAS:
+        def __init__(self):
+            self.stored = []
+        def store_bytes(self, b: bytes):
+            self.stored.append(b)
+
+    mock_cas = MockCAS()
+    result = orchestrator.dispatch_to_workers(
+        job_id_or_specs=specs,
+        partitions_or_workers=["node-0", "node-1"],
+        strategy_or_cas=mock_cas,
+    )
+    assert result["dispatched_count"] == 2
+    assert result["status"] == "staged"
+    assert len(mock_cas.stored) == 2
+
+
+def test_diloco_outer_momentum_accumulation():
+    """Verify Step 9: DiLoCo outer momentum accumulates across consecutive rounds."""
+    orchestrator = MLLifecycleOrchestrator()
+    base_cp = {"weight": np.array([1.0, 1.0], dtype=np.float32)}
+
+    # Round 1: delta = [0.1, 0.1], momentum = 0.5 -> v_1 = [0.1, 0.1], W_1 = [1.1, 1.1]
+    worker_cp_1 = {"weight": np.array([1.1, 1.1], dtype=np.float32)}
+    cp_round_1 = orchestrator.aggregate_valid_updates(
+        base_checkpoint=base_cp,
+        worker_checkpoints=[worker_cp_1],
+        sample_counts=[100],
+        diloco_momentum=0.5,
+    )
+    np.testing.assert_allclose(cp_round_1["weight"], [1.1, 1.1], rtol=1e-5)
+
+    # Round 2: worker moves delta = [0.1, 0.1] relative to cp_round_1
+    worker_cp_2 = {"weight": np.array([1.2, 1.2], dtype=np.float32)}
+    # v_2 = 0.5 * [0.1, 0.1] + [0.1, 0.1] = [0.15, 0.15] -> W_2 = [1.1, 1.1] + [0.15, 0.15] = [1.25, 1.25]
+    cp_round_2 = orchestrator.aggregate_valid_updates(
+        base_checkpoint=cp_round_1,
+        worker_checkpoints=[worker_cp_2],
+        sample_counts=[100],
+        diloco_momentum=0.5,
+    )
+    np.testing.assert_allclose(cp_round_2["weight"], [1.25, 1.25], rtol=1e-5)
+
+
+def test_detect_workload_sequence_command_and_script(tmp_path):
+    """Verify Step 1: Detect workload with sequence commands and script AST analysis."""
+    orchestrator = MLLifecycleOrchestrator()
+
+    # Sequence command with torch.distributed.run
+    cmd = ["python", "-m", "torchrun", "--nproc_per_node=2", "train.py"]
+    detect_res = orchestrator.detect_workload(cmd)
+    assert detect_res.framework == "pytorch"
+    assert detect_res.has_distributed_api is True
+
+    # Script file detection with scikit-learn
+    script = tmp_path / "model_script.py"
+    script.write_text("from sklearn.ensemble import RandomForestRegressor\nclf = RandomForestRegressor()")
+    detect_script = orchestrator.detect_workload(command_or_script=str(script), script_path=str(script))
+    assert detect_script.framework == "sklearn"
+
+
+def test_recover_failed_worker_workload_spec():
+    """Verify Step 8: WorkloadSpec recovery signature re-pinning to healthy backup worker."""
+    orchestrator = MLLifecycleOrchestrator()
+    spec = WorkloadSpec(
+        workload_id="spec-failed-01",
+        job_id="job-fl-01",
+        task_type="ml_training",
+        parameters={"worker_id": "crashed-worker", "shard_index": 3},
+    )
+    healthy_worker = make_test_worker("healthy-backup-worker", cores=8)
+
+    recovered = orchestrator.recover_failed_worker_shard(
+        failed_worker_id="crashed-worker",
+        failed_spec=spec,
+        healthy_workers=[healthy_worker],
+        current_round_checkpoint="global_cp_r2.pt",
+    )
+    assert isinstance(recovered, WorkloadSpec)
+    assert recovered.parameters["worker_id"] == "healthy-backup-worker"
+    assert recovered.required_worker_tags["worker_id"] == "healthy-backup-worker"
+    assert recovered.parameters["recovered_from_failure"] is True
+    assert recovered.parameters["current_round_checkpoint"] == "global_cp_r2.pt"
+
+
+def test_validate_against_baseline_interface_contract():
+    """Verify Step 10: validate_against_baseline supporting PROJECT.md interface contract."""
+    orchestrator = MLLifecycleOrchestrator()
+    _, val_data = create_acoustic_multimodal_dataset(sample_count=50, n_features=8)
+
+    merged = {"weight": np.ones((8,), dtype=np.float32) * 0.1, "bias": np.float32(0.0)}
+    initial = {"weight": np.ones((8,), dtype=np.float32) * 0.5, "bias": np.float32(0.2)}
+
+    report = orchestrator.validate_against_baseline(
+        merged_state_dict=merged,
+        initial_checkpoint=initial,
+        val_dataset=val_data,
+        single_pc_baseline_metrics={"loss": 4.5},
+    )
+    assert report.baseline_val_loss == pytest.approx(4.5, rel=1e-5)
+    assert report.selected_checkpoint_type == "merged"
+    assert report.validation_degradation_detected is False
+    assert report.mse_improvement_percent > 0.0
