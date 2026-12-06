@@ -540,6 +540,8 @@ class CoordinatorService:
                             logger.info(f"Worker {wid} behavioral risk recovered to STABLE; reviving DRAINING -> ACTIVE")
                             self.registry.set_worker_status(wid, WorkerStatus.ACTIVE)
 
+            except asyncio.CancelledError:
+                break
             except Exception as exc:
                 logger.error("Coordinator health loop error: %s", exc)
 
@@ -576,7 +578,13 @@ class CoordinatorService:
                         for job in self.job_registry.list_jobs():
                             agg = self.job_registry.get_aggregate(job.job_id)
                             if agg is not None:
-                                if not agg.is_terminal or (self.artifact_retention_seconds > 0 and (now - job.created_at) < self.artifact_retention_seconds):
+                                completed_times = [
+                                    w.completed_at
+                                    for wid in job.workload_ids
+                                    if (w := self.workload_registry.get_workload(wid)) is not None and w.completed_at is not None
+                                ] if self.workload_registry is not None else []
+                                retention_anchor = max(completed_times, default=job.created_at)
+                                if not agg.is_terminal or (self.artifact_retention_seconds > 0 and (now - retention_anchor) < self.artifact_retention_seconds):
                                     protected_job_ids.add(job.job_id)
 
                     newly_eligible = self.artifact_registry.compute_gc_eligible(protected_job_ids)

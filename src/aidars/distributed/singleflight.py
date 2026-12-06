@@ -71,8 +71,8 @@ class SingleFlight:
                     fut.cancel()
                 else:
                     fut.set_exception(exc)
+                    fut.exception()
             raise
         finally:
-            async with self._lock:
-                if self._flights.get(key) is fut:
-                    del self._flights[key]
+            if self._flights.get(key) is fut:
+                del self._flights[key]

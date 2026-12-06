@@ -261,3 +261,254 @@ def test_m19_6_llm_runner_live_streaming_fast_reasoning_and_fallback(tmp_path):
         server.server_close()
 
 
+def test_m19_6_llm_fix25_defaults_and_api_chat_preclosed_think(tmp_path):
+    import http.server
+    import json
+    import subprocess
+    import threading
+
+    adapter = LLMAdapter()
+    specs = adapter.evaluate_request({"model": "deepseek-r1:8b", "prompt": "Say hi"})
+    assert len(specs) == 1
+    spec = specs[0]
+
+    # Unified Fix #25 defaults
+    assert spec.parameters["max_tokens"] == 128
+    assert spec.parameters["num_ctx"] == 1024
+    assert spec.parameters["use_chat"] is True
+    assert spec.parameters["ollama_endpoint"] == "chat"
+    assert spec.min_ram_bytes == 1024 * 1024 * 1024
+    assert spec.min_cpu_cores == 1
+    assert spec.min_vram_bytes == 0
+    assert spec.execution_spec is not None
+    assert spec.execution_spec.env["AIDAR_LLM_MAX_TOKENS"] == "128"
+    assert spec.execution_spec.env["AIDAR_LLM_NUM_CTX"] == "1024"
+    assert spec.execution_spec.env["AIDAR_LLM_USE_CHAT"] == "1"
+
+    recorded = []
+
+    class MockChatHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/tags":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"models": [{"name": "deepseek-r1:8b"}]}).encode("utf-8"))
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            recorded.append((self.path, payload))
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.end_headers()
+            chunks = [
+                {"message": {"role": "assistant", "content": "<think>\n</think>\n"}, "done": False},
+                {"message": {"role": "assistant", "content": "Hello "}, "done": False},
+                {"message": {"role": "assistant", "content": "chat!"}, "done": True},
+            ]
+            for c in chunks:
+                self.wfile.write((json.dumps(c) + "\n").encode("utf-8"))
+                self.wfile.flush()
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), MockChatHandler)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        env = os.environ.copy()
+        env.update(spec.execution_spec.env)
+        env["AIDAR_LLM_LIVE"] = "1"
+        env["AIDAR_OLLAMA_URL"] = f"http://127.0.0.1:{port}"
+
+        res = subprocess.run(
+            [shutil.which("python") or "python", *spec.execution_spec.args],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0, f"STDOUT: {res.stdout}\nSTDERR: {res.stderr}"
+
+        assert len(recorded) == 1
+        path, payload = recorded[0]
+        assert path == "/api/chat"
+        assert payload["messages"] == [
+            {"role": "user", "content": "Say hi"},
+            {"role": "assistant", "content": "<think>\n</think>\n"},
+        ]
+        assert payload["options"]["num_ctx"] == 1024
+        assert payload["options"]["num_predict"] == 128
+        assert payload["options"]["num_thread"] == max(1, (os.cpu_count() or 4) - 1)
+
+        out_data = json.loads((tmp_path / "outputs" / "llm_chunk_0.json").read_text(encoding="utf-8"))
+        assert out_data["results"][0]["response"] == "Hello chat!"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_m19_6_llm_adapter_generate_opt_out_and_low_ram_placement():
+    import time
+    from aidars.distributed.models import WorkerResourceProfile, WorkerStatus
+    from aidars.distributed.placement import PlacementEngine
+
+    adapter = LLMAdapter()
+
+    # Opt-out to /api/generate works via either use_chat=False or ollama_endpoint="generate"
+    spec_gen = adapter.evaluate_request({
+        "model": "llama3",
+        "prompt": "Ping",
+        "use_chat": False,
+        "requires_gpu": False,
+    })[0]
+    assert spec_gen.parameters["use_chat"] is False
+    assert spec_gen.parameters["ollama_endpoint"] == "generate"
+    assert spec_gen.execution_spec.env["AIDAR_LLM_USE_CHAT"] == "0"
+
+    # Low-RAM 4 GB CPU worker & 4 GB VRAM GPU worker are admitted for default specs
+    now = time.time()
+    low_ram_cpu_worker = WorkerResourceProfile(
+        worker_id="worker-lowram-cpu",
+        endpoint_url="http://127.0.0.1:9101",
+        ip_address="127.0.0.1",
+        status=WorkerStatus.ACTIVE,
+        timestamp_utc=now,
+        cpu_cores_total=2,
+        cpu_cores_logical=2,
+        cpu_utilization_percent=15.0,
+        ram_total_bytes=4 * 1024**3,
+        ram_available_bytes=int(2.2 * 1024**3),
+        gpu_available=False,
+    )
+    low_ram_gpu_worker = WorkerResourceProfile(
+        worker_id="worker-lowram-gpu",
+        endpoint_url="http://127.0.0.1:9102",
+        ip_address="127.0.0.1",
+        status=WorkerStatus.ACTIVE,
+        timestamp_utc=now,
+        cpu_cores_total=4,
+        cpu_cores_logical=4,
+        cpu_utilization_percent=20.0,
+        ram_total_bytes=4 * 1024**3,
+        ram_available_bytes=int(2.0 * 1024**3),
+        gpu_available=True,
+        vram_total_bytes=4 * 1024**3,
+        vram_available_bytes=int(2.5 * 1024**3),
+    )
+
+    engine = PlacementEngine()
+    decision_cpu = engine.evaluate(spec_gen, [low_ram_cpu_worker], now_utc=now)
+    assert decision_cpu is not None
+    assert decision_cpu.selected_worker_id == "worker-lowram-cpu"
+
+    default_gpu_spec = adapter.evaluate_request({"model": "qwen2.5:3b", "prompt": "Hi"})[0]
+    decision_gpu = engine.evaluate(default_gpu_spec, [low_ram_gpu_worker], now_utc=now)
+    assert decision_gpu is not None
+    assert decision_gpu.selected_worker_id == "worker-lowram-gpu"
+
+    # Explicit min_ram_bytes = 8 GiB still rejects the 4 GB worker
+    heavy_spec = adapter.evaluate_request({
+        "model": "llama3:70b",
+        "prompt": "Heavy",
+        "requires_gpu": False,
+        "min_ram_bytes": 8 * 1024**3,
+    })[0]
+    assert engine.evaluate(heavy_spec, [low_ram_cpu_worker], now_utc=now) is None
+
+    # num_predict alias and explicit num_thread forwarding (omitted by default so worker adapts dynamically)
+    assert "num_thread" not in heavy_spec.parameters
+    explicit_spec = adapter.evaluate_request({
+        "model": "llama3",
+        "prompt": "Custom",
+        "num_predict": 64,
+        "num_thread": 3,
+    })[0]
+    assert explicit_spec.parameters["max_tokens"] == 64
+    assert explicit_spec.parameters["num_thread"] == 3
+    assert explicit_spec.execution_spec.env["AIDAR_LLM_MAX_TOKENS"] == "64"
+
+
+def test_m19_6_llm_strips_unpaired_closing_and_unclosed_think_tags(tmp_path):
+    import http.server
+    import json
+    import subprocess
+    import threading
+    from aidars.adapters.llm.adapter import _LLM_WORKER_RUNNER_CODE
+
+    responses = [
+        [{"message": {"role": "assistant", "content": "</think>\nClean answer."}, "done": True}],
+        [{"message": {"role": "assistant", "content": "Stray reasoning\n</think>\nFinal answer."}, "done": True}],
+        [{"message": {"role": "assistant", "content": "Prefix <think>truncated reasoning"}, "done": True}],
+    ]
+    call_idx = {"i": 0}
+
+    class MockThinkEdgeHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/tags":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"models": [{"name": "deepseek-r1:8b"}]}).encode("utf-8"))
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            _ = self.rfile.read(length)
+            chunks = responses[call_idx["i"]]
+            call_idx["i"] += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.end_headers()
+            for c in chunks:
+                self.wfile.write((json.dumps(c) + "\n").encode("utf-8"))
+                self.wfile.flush()
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), MockThinkEdgeHandler)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        adapter = LLMAdapter()
+        spec = adapter.evaluate_request({
+            "model": "deepseek-r1:8b",
+            "prompts": ["p1", "p2", "p3"],
+        })[0]
+        env = os.environ.copy()
+        env.update(spec.execution_spec.env)
+        env["AIDAR_LLM_LIVE"] = "1"
+        env["AIDAR_OLLAMA_URL"] = f"http://127.0.0.1:{port}"
+
+        res = subprocess.run(
+            [shutil.which("python") or "python", *spec.execution_spec.args],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0, f"STDOUT: {res.stdout}\nSTDERR: {res.stderr}"
+
+        out_data = json.loads((tmp_path / "outputs" / "llm_chunk_0.json").read_text(encoding="utf-8"))
+        got = [item["response"] for item in out_data["results"]]
+        assert got == ["Clean answer.", "Final answer.", "Prefix"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+
+

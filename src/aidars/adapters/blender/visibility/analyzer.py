@@ -256,35 +256,30 @@ class RenderRequirementAnalyzer:
 
             # Check animation curve for hide_render if present
             anim = o_dict.get("animation", {})
-            curves = anim.get("curves", []) if isinstance(anim, dict) else []
-            hide_curve = next((c for c in curves if isinstance(c, dict) and c.get("data_path") == "hide_render"), None)
+            curves = (anim.get("curves") or []) if isinstance(anim, dict) else []
+            hide_curve = next(
+                (
+                    c
+                    for c in curves
+                    if (isinstance(c, dict) and c.get("data_path") == "hide_render")
+                    or (hasattr(c, "data_path") and getattr(c, "data_path") == "hide_render")
+                ),
+                None,
+            )
 
             if hide_curve is None:
-                if not static_hidden:
-                    eligible_ids.add(obj_id)
-                    eligible_ids.add(obj_name)
+                is_elig = not static_hidden
             else:
-                keyframes = sorted(hide_curve.get("keyframes", []), key=lambda k: k.get("frame", 0))
-                if not keyframes:
-                    if not static_hidden:
-                        eligible_ids.add(obj_id)
-                        eligible_ids.add(obj_name)
-                else:
-                    in_range = [k.get("value", 0.0) for k in keyframes if request.frame_start <= k.get("frame", 0) <= request.frame_end]
-                    if in_range:
-                        if any(v < 0.5 for v in in_range):
-                            eligible_ids.add(obj_id)
-                            eligible_ids.add(obj_name)
-                    else:
-                        held = keyframes[0].get("value", 0.0)
-                        for k in keyframes:
-                            if k.get("frame", 0) <= request.frame_start:
-                                held = k.get("value", 0.0)
-                            else:
-                                break
-                        if held < 0.5:
-                            eligible_ids.add(obj_id)
-                            eligible_ids.add(obj_name)
+                is_elig = self.eligibility_analyzer._curve_indicates_visible_in_range(
+                    hide_curve,
+                    request.frame_start,
+                    request.frame_end,
+                    static_hidden=static_hidden,
+                )
+
+            if is_elig:
+                eligible_ids.add(obj_id)
+                eligible_ids.add(obj_name)
 
         return eligible_ids
 

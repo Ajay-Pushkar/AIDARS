@@ -15,11 +15,11 @@ from urllib.parse import urlsplit, urlunsplit, quote
 from typing import Dict, List, Literal, Optional, Set, Tuple, Union
 
 from aidars.distributed.artifact import ArtifactRegistry
-from aidars.distributed.attempt import AttemptRegistry, AttemptStatus
+from aidars.distributed.attempt import AttemptRegistry, AttemptStatus, TERMINAL_ATTEMPT_STATUSES
 from aidars.distributed.job_registry import CompletionPolicy, JobRegistry
 from aidars.distributed.models import (
     ExecutionDescription, ExecutionGroup, ExecutionShape, FailureCategory,
-    JobSubmissionInfeasibleError,
+    JobSubmissionInfeasibleError, PlacementDecision,
     RuntimeExecutionContext, WorkerStatus, WorkloadExecutionRequest,
     ExecutionSubmitRequest, ExecutionStatus, ExecutionState,
     WorkloadSpec, WorkloadExecutionResult,
@@ -96,6 +96,7 @@ class WorkloadOrchestrator:
         # A coordinated group drain must fan out abort/checkpoint requests
         # before its in-flight dispatch is allowed to retry on a new group.
         self._group_drain_events: dict[str, asyncio.Event] = {}
+        self._speculative_cloned_ids: Set[str] = set()
         self._shared_http_client: Optional[httpx.AsyncClient] = None
         self.worker_bootstrap_secret: Optional[str] = None
 
@@ -675,20 +676,28 @@ class WorkloadOrchestrator:
             # Coordinator-owned cancellation/loss is authoritative and does
             # not depend on the worker finishing another poll.
             record = self.workload_registry.get_workload(spec.workload_id)
-            if record is not None and record.state in (WorkloadState.CANCELLATION_REQUESTED, WorkloadState.CANCELLED):
-                await cancel_remote()
-                return await cancellation_result("Execution cancelled by request")
+            if record is not None:
+                if record.state in (WorkloadState.CANCELLATION_REQUESTED, WorkloadState.CANCELLED):
+                    await cancel_remote()
+                    return await cancellation_result("Execution cancelled by request")
+                if record.state in TERMINAL_WORKLOAD_STATES:
+                    await cancel_remote()
+                    return await cancellation_result("Workload already terminal")
 
             if self.attempt_registry is not None:
                 attempt = self.attempt_registry.get_attempt(attempt_id)
-                if attempt is not None and attempt.status == AttemptStatus.LOST:
-                    await cancel_remote()
-                    return WorkloadExecutionResult(
-                        workload_id=spec.workload_id, worker_id=worker.worker_id, success=False,
-                        output_asset_hashes=set(), execution_duration_seconds=0.0,
-                        error_message="Owning worker was lost before completion",
-                        failure_category=FailureCategory.WORKER_UNAVAILABLE,
-                    )
+                if attempt is not None:
+                    if attempt.status == AttemptStatus.LOST:
+                        await cancel_remote()
+                        return WorkloadExecutionResult(
+                            workload_id=spec.workload_id, worker_id=worker.worker_id, success=False,
+                            output_asset_hashes=set(), execution_duration_seconds=0.0,
+                            error_message="Owning worker was lost before completion",
+                            failure_category=FailureCategory.WORKER_UNAVAILABLE,
+                        )
+                    if attempt.status in TERMINAL_ATTEMPT_STATUSES:
+                        await cancel_remote()
+                        return await cancellation_result(attempt.failure_reason or "Attempt superseded")
 
             try:
                 response = await client.get(status_url, headers=ctrl_headers, timeout=control_timeout)
@@ -752,7 +761,7 @@ class WorkloadOrchestrator:
         if not record:
             return
 
-        if record.state in (WorkloadState.CANCELLATION_REQUESTED, WorkloadState.CANCELLED):
+        if record.state in TERMINAL_WORKLOAD_STATES or record.state == WorkloadState.CANCELLATION_REQUESTED:
             return
 
         if self._dependency_state(record) != "ready":
@@ -1054,14 +1063,25 @@ class WorkloadOrchestrator:
                     WorkloadState.CANCELLATION_REQUESTED, WorkloadState.CANCELLED
                 ):
                     if attempt_id and self.attempt_registry is not None:
-                        self.attempt_registry.mark_failed(
-                            attempt_id, FailureCategory.EXECUTION_FAILURE,
-                            "Execution cancelled by request", result,
-                        )
+                        cur_att = self.attempt_registry.get_attempt(attempt_id)
+                        if cur_att is not None and cur_att.status not in TERMINAL_ATTEMPT_STATUSES:
+                            self.attempt_registry.mark_failed(
+                                attempt_id, FailureCategory.EXECUTION_FAILURE,
+                                "Execution cancelled by request", result,
+                            )
                     self.workload_registry.update_state(
                         workload_id, WorkloadState.CANCELLED,
                         error_message="Execution cancelled by user request",
                     )
+                    return
+                if current_record is not None and current_record.state in TERMINAL_WORKLOAD_STATES:
+                    if attempt_id and self.attempt_registry is not None:
+                        cur_att = self.attempt_registry.get_attempt(attempt_id)
+                        if cur_att is not None and cur_att.status not in TERMINAL_ATTEMPT_STATUSES:
+                            self.attempt_registry.mark_failed(
+                                attempt_id, FailureCategory.EXECUTION_FAILURE,
+                                "Superseded by speculative completion", result,
+                            )
                     return
 
                 group_attempt_was_lost = False
@@ -1117,37 +1137,33 @@ class WorkloadOrchestrator:
                     return
 
                 if result.success:
-                    self.workload_registry.set_result(workload_id, result)
-                    self.workload_registry.update_state(workload_id, WorkloadState.COMPLETED)
-                    self._record_artifacts(spec, result)
-                    if attempt_id and self.attempt_registry:
-                        other_attempts = [
-                            a for a in self.attempt_registry.list_attempts_for_workload(workload_id)
-                            if a.attempt_id != attempt_id and a.status in (AttemptStatus.ASSIGNED, AttemptStatus.RUNNING)
-                        ]
-                        for oa in other_attempts:
-                            if oa.worker_id:
-                                ow = self.registry.get_worker(oa.worker_id)
-                                if ow:
-                                    encoded_id = quote(oa.attempt_id, safe="")
-                                    asyncio.create_task(
-                                        client.post(
-                                            f"{ow.endpoint_url}/api/v1/executions/{encoded_id}/cancel",
-                                            headers=self._worker_control_headers(),
-                                            timeout=5.0,
-                                        )
-                                    )
-                                self.attempt_registry.mark_failed(
-                                    oa.attempt_id, FailureCategory.EXECUTION_FAILURE, "Superseded by primary completion", None
-                                )
-                    if spec.job_id and decision:
-                        asyncio.create_task(self._maybe_speculative_steal_straggler(decision.selected_worker_id, spec.job_id))
-                    if attempt_id:
-                        self.attempt_registry.mark_succeeded(attempt_id, result)
-
+                    won = self._try_complete_workload(
+                        workload_id,
+                        spec,
+                        attempt_id,
+                        result,
+                        "Superseded by primary completion",
+                    )
+                    if won and spec.job_id and decision:
+                        self._spawn_tracked_task(
+                            self._maybe_speculative_steal_straggler(decision.selected_worker_id, spec.job_id)
+                        )
                     return
 
                 # Failed result with an explicit, worker-reported outcome.
+                cur_after_exec = self.workload_registry.get_workload(workload_id)
+                if cur_after_exec is not None and cur_after_exec.state in TERMINAL_WORKLOAD_STATES:
+                    if attempt_id and self.attempt_registry is not None:
+                        cur_att = self.attempt_registry.get_attempt(attempt_id)
+                        if cur_att is not None and cur_att.status not in TERMINAL_ATTEMPT_STATUSES:
+                            self.attempt_registry.mark_failed(
+                                attempt_id,
+                                FailureCategory.EXECUTION_FAILURE,
+                                "Superseded by speculative completion",
+                                result,
+                            )
+                    return
+
                 if attempt_id:
                     latest_attempt = self.attempt_registry.get_attempt(attempt_id) if self.attempt_registry else None
                     if (unavailable_group_workers or group_attempt_was_lost
@@ -1158,7 +1174,7 @@ class WorkloadOrchestrator:
                             else "worker lost before completion",
                             unavailable_worker_ids=sorted(unavailable_group_workers),
                         )
-                    else:
+                    elif latest_attempt is None or latest_attempt.status not in TERMINAL_ATTEMPT_STATUSES:
                         self.attempt_registry.mark_failed(
                             attempt_id, result.failure_category, result.error_message, result
                         )
@@ -1187,6 +1203,16 @@ class WorkloadOrchestrator:
                 return
 
             except WorkerExecutionRecordLost as e:
+                cur_on_lost = self.workload_registry.get_workload(workload_id)
+                if cur_on_lost is not None and cur_on_lost.state in TERMINAL_WORKLOAD_STATES:
+                    if attempt_id and self.attempt_registry is not None:
+                        cur_att = self.attempt_registry.get_attempt(attempt_id)
+                        if cur_att is not None and cur_att.status not in TERMINAL_ATTEMPT_STATUSES:
+                            self.attempt_registry.mark_failed(
+                                attempt_id, FailureCategory.EXECUTION_FAILURE,
+                                "Superseded by speculative completion", None,
+                            )
+                    return
                 logger.error(
                     "Worker %s lost execution record %s: %s",
                     decision.selected_worker_id, attempt_id, e,
@@ -1207,6 +1233,16 @@ class WorkloadOrchestrator:
                 return
 
             except WorkerExecutionSubmitUnavailable as e:
+                cur_on_unavail = self.workload_registry.get_workload(workload_id)
+                if cur_on_unavail is not None and cur_on_unavail.state in TERMINAL_WORKLOAD_STATES:
+                    if attempt_id and self.attempt_registry is not None:
+                        cur_att = self.attempt_registry.get_attempt(attempt_id)
+                        if cur_att is not None and cur_att.status not in TERMINAL_ATTEMPT_STATUSES:
+                            self.attempt_registry.mark_failed(
+                                attempt_id, FailureCategory.EXECUTION_FAILURE,
+                                "Superseded by speculative completion", None,
+                            )
+                    return
                 logger.error(
                     "Worker %s rejected/lost submit for %s: %s",
                     decision.selected_worker_id, attempt_id, e,
@@ -1227,6 +1263,16 @@ class WorkloadOrchestrator:
                 return
 
             except Exception as e:
+                cur_on_exc = self.workload_registry.get_workload(workload_id)
+                if cur_on_exc is not None and cur_on_exc.state in TERMINAL_WORKLOAD_STATES:
+                    if attempt_id and self.attempt_registry is not None:
+                        cur_att = self.attempt_registry.get_attempt(attempt_id)
+                        if cur_att is not None and cur_att.status not in TERMINAL_ATTEMPT_STATUSES:
+                            self.attempt_registry.mark_failed(
+                                attempt_id, FailureCategory.EXECUTION_FAILURE,
+                                "Superseded by speculative completion", None,
+                            )
+                    return
                 logger.error(f"Failed to dispatch workload {workload_id} to worker {decision.selected_worker_id}: {e}")
                 # Reuses the EXISTING WorkerRegistry health-penalty
                 # machinery for cluster-wide health tracking (affects
@@ -1395,32 +1441,174 @@ class WorkloadOrchestrator:
             sizes=result.output_asset_sizes,
         )
 
+    def _spawn_tracked_task(self, coro) -> asyncio.Task:
+        """Spawn a background task tracked in _dispatch_tasks for clean shutdown."""
+        task = asyncio.create_task(coro)
+        self._dispatch_tasks.add(task)
+        task.add_done_callback(self._dispatch_tasks.discard)
+        return task
+
+    async def _best_effort_cancel_attempt(
+        self, client: httpx.AsyncClient, worker, attempt_id: str
+    ) -> None:
+        """Send best-effort remote /cancel without leaking unhandled task exceptions."""
+        try:
+            encoded_id = quote(attempt_id, safe="")
+            await client.post(
+                f"{worker.endpoint_url.rstrip('/')}/api/v1/executions/{encoded_id}/cancel",
+                headers=self._worker_control_headers(),
+                timeout=5.0,
+            )
+        except Exception as exc:
+            logger.debug("Best-effort cancel for attempt %s on %s failed: %s", attempt_id, worker.worker_id, exc)
+
+    def _try_complete_workload(
+        self,
+        workload_id: str,
+        spec: WorkloadSpec,
+        attempt_id: Optional[str],
+        result: WorkloadExecutionResult,
+        supersede_reason: str,
+    ) -> bool:
+        """Atomically commit a winning completion from EXECUTING -> COMPLETED."""
+        won = False
+        with self.workload_registry._lock:
+            cur = self.workload_registry.get_workload(workload_id)
+            if cur is not None and cur.state == WorkloadState.EXECUTING:
+                self.workload_registry.set_result(workload_id, result)
+                won = True
+
+        if not won:
+            if attempt_id and self.attempt_registry is not None:
+                cur_att = self.attempt_registry.get_attempt(attempt_id)
+                if cur_att is not None and cur_att.status not in TERMINAL_ATTEMPT_STATUSES:
+                    self.attempt_registry.mark_failed(
+                        attempt_id,
+                        FailureCategory.EXECUTION_FAILURE,
+                        supersede_reason,
+                        result,
+                    )
+            return False
+
+        self._record_artifacts(spec, result)
+        if attempt_id and self.attempt_registry is not None:
+            self.attempt_registry.mark_succeeded(attempt_id, result)
+            other_attempts = [
+                a for a in self.attempt_registry.list_attempts_for_workload(workload_id)
+                if a.attempt_id != attempt_id and a.status in (AttemptStatus.ASSIGNED, AttemptStatus.RUNNING)
+            ]
+            if other_attempts:
+                client = self._get_http_client()
+                for oa in other_attempts:
+                    if oa.worker_id:
+                        ow = self.registry.get_worker(oa.worker_id)
+                        if ow:
+                            self._spawn_tracked_task(
+                                self._best_effort_cancel_attempt(client, ow, oa.attempt_id)
+                            )
+                    self.attempt_registry.mark_failed(
+                        oa.attempt_id,
+                        FailureCategory.EXECUTION_FAILURE,
+                        supersede_reason,
+                        None,
+                    )
+        return True
+
     async def _maybe_speculative_steal_straggler(self, idle_worker_id: str, job_id: str) -> None:
         """Fix #9: General N-worker speculative straggler work-stealing."""
         if not self.job_registry or not self.attempt_registry:
             return
-        idle_worker = self.registry.get_worker(idle_worker_id)
-        if not idle_worker or not idle_worker.is_healthy or idle_worker.status != WorkerStatus.ACTIVE:
-            return
-        running_on_idle = self.attempt_registry.list_running_attempts_for_worker(idle_worker_id)
-        if len(running_on_idle) > 0:
-            return
 
-        job = self.job_registry.get_job(job_id)
-        if not job or not job.workload_ids:
-            return
+        straggler_workload_id: Optional[str] = None
+        selected_decision: Optional[PlacementDecision] = None
 
-        straggler_workload_id = None
-        for wid in job.workload_ids:
-            rec = self.workload_registry.get_workload(wid)
-            if rec and rec.state == WorkloadState.EXECUTING:
+        async with self._placement_lock:
+            idle_worker = self.registry.get_worker(idle_worker_id)
+            if (
+                not idle_worker
+                or not idle_worker.is_healthy
+                or idle_worker.status != WorkerStatus.ACTIVE
+                or not idle_worker.can_execute_workloads
+            ):
+                return
+            running_on_idle = self.attempt_registry.list_running_attempts_for_worker(idle_worker_id)
+            if len(running_on_idle) > 0:
+                return
+
+            job = self.job_registry.get_job(job_id)
+            if not job or not job.workload_ids:
+                return
+            if job.execution_shape == ExecutionShape.DISTRIBUTED_NATIVE:
+                return
+            if job.selected_worker_ids is not None and idle_worker_id not in job.selected_worker_ids:
+                return
+
+            # Do not steal if unstarted or ready chunks remain in the job.
+            for wid in job.workload_ids:
+                rec = self.workload_registry.get_workload(wid)
+                if rec is None:
+                    continue
+                if rec.state in (
+                    WorkloadState.VALIDATING,
+                    WorkloadState.PLACING,
+                    WorkloadState.PLACED,
+                    WorkloadState.MIGRATING,
+                ):
+                    return
+                if rec.state == WorkloadState.SUBMITTED:
+                    deps_ready = True
+                    for dep_id in rec.spec.depends_on:
+                        dep = self.workload_registry.get_workload(dep_id)
+                        if dep is None or dep.state != WorkloadState.COMPLETED:
+                            deps_ready = False
+                            break
+                    if deps_ready:
+                        return
+
+            idle_profiles = self._build_worker_profiles([idle_worker])
+            if not idle_profiles:
+                return
+            worker_tags = self._effective_worker_tags([idle_worker])
+
+            for wid in job.workload_ids:
+                rec = self.workload_registry.get_workload(wid)
+                if not rec or rec.state != WorkloadState.EXECUTING:
+                    continue
+                if wid in self._speculative_cloned_ids or getattr(rec, "_speculative_cloned", False):
+                    continue
                 attempts = self.attempt_registry.list_attempts_for_workload(wid)
-                active_attempts = [a for a in attempts if a.status in (AttemptStatus.ASSIGNED, AttemptStatus.RUNNING)]
-                if len(active_attempts) == 1 and active_attempts[0].worker_id != idle_worker_id:
-                    if not getattr(rec, "_speculative_cloned", False):
-                        straggler_workload_id = wid
-                        rec._speculative_cloned = True
-                        break
+                active_attempts = [
+                    a for a in attempts if a.status in (AttemptStatus.ASSIGNED, AttemptStatus.RUNNING)
+                ]
+                if len(active_attempts) != 1:
+                    continue
+                active = active_attempts[0]
+                if active.execution_group is not None or active.worker_id == idle_worker_id:
+                    continue
+                if any(
+                    a.worker_id == idle_worker_id
+                    and a.status in (AttemptStatus.FAILED, AttemptStatus.LOST)
+                    and a.failure_category in (
+                        FailureCategory.WORKER_UNAVAILABLE,
+                        FailureCategory.ASSET_STAGING_FAILURE,
+                        FailureCategory.EXECUTION_TIMEOUT,
+                    )
+                    for a in attempts
+                ):
+                    continue
+                decision = self.placement_engine.evaluate(
+                    rec.spec,
+                    idle_profiles,
+                    worker_tags=worker_tags,
+                    asset_sizes_bytes=self._trusted_asset_sizes(rec.spec),
+                )
+                if decision is None:
+                    continue
+                straggler_workload_id = wid
+                selected_decision = decision
+                self._speculative_cloned_ids.add(wid)
+                rec._speculative_cloned = True
+                break
 
         if not straggler_workload_id:
             return
@@ -1429,25 +1617,40 @@ class WorkloadOrchestrator:
             "Speculative work-stealing: dispatching clone of %s onto idle worker %s",
             straggler_workload_id, idle_worker_id,
         )
-        asyncio.create_task(self._execute_speculative_attempt(straggler_workload_id, idle_worker_id))
+        self._spawn_tracked_task(
+            self._execute_speculative_attempt(
+                straggler_workload_id, idle_worker_id, decision=selected_decision
+            )
+        )
 
-    async def _execute_speculative_attempt(self, workload_id: str, target_worker_id: str) -> None:
+    async def _execute_speculative_attempt(
+        self,
+        workload_id: str,
+        target_worker_id: str,
+        decision: Optional[PlacementDecision] = None,
+    ) -> None:
         rec = self.workload_registry.get_workload(workload_id)
         if not rec or rec.state != WorkloadState.EXECUTING:
             return
         worker_info = self.registry.get_worker(target_worker_id)
-        if not worker_info:
+        if (
+            not worker_info
+            or not worker_info.is_healthy
+            or worker_info.status != WorkerStatus.ACTIVE
+            or not worker_info.can_execute_workloads
+        ):
             return
         spec = rec.spec
-        decision = PlacementDecision(
-            workload_id=workload_id,
-            selected_worker_id=target_worker_id,
-            placement_score=1.0,
-            score_breakdown={"compute": 1.0, "speculative": 1.0},
-            missing_assets_on_worker=spec.input_asset_hashes - worker_info.inventory_hashes,
-            execution_tier="lan",
-            decision_timestamp_utc=time.time(),
-        )
+        if decision is None:
+            decision = PlacementDecision(
+                workload_id=workload_id,
+                selected_worker_id=target_worker_id,
+                placement_score=1.0,
+                score_breakdown={"compute": 1.0, "speculative": 1.0},
+                missing_assets_on_worker=spec.input_asset_hashes - worker_info.inventory_hashes,
+                execution_tier="lan",
+                decision_timestamp_utc=time.time(),
+            )
         attempt = self.attempt_registry.create_attempt(workload_id, placement_decision=decision)
         attempt_id = attempt.attempt_id
         self.attempt_registry.mark_assigned(attempt_id, target_worker_id)
@@ -1459,59 +1662,36 @@ class WorkloadOrchestrator:
                 client, worker_info, attempt_id, spec, execution_context=None,
             )
             if result.success:
-                with self.workload_registry._lock:
-                    cur = self.workload_registry.get_workload(workload_id)
-                    if cur and cur.state == WorkloadState.EXECUTING:
-                        self.workload_registry.set_result(workload_id, result)
-                        self.workload_registry.update_state(workload_id, WorkloadState.COMPLETED)
-                        self._record_artifacts(spec, result)
-                    if attempt_id and self.attempt_registry:
-                        other_attempts = [
-                            a for a in self.attempt_registry.list_attempts_for_workload(workload_id)
-                            if a.attempt_id != attempt_id and a.status in (AttemptStatus.ASSIGNED, AttemptStatus.RUNNING)
-                        ]
-                        for oa in other_attempts:
-                            if oa.worker_id:
-                                ow = self.registry.get_worker(oa.worker_id)
-                                if ow:
-                                    encoded_id = quote(oa.attempt_id, safe="")
-                                    asyncio.create_task(
-                                        client.post(
-                                            f"{ow.endpoint_url}/api/v1/executions/{encoded_id}/cancel",
-                                            headers=self._worker_control_headers(),
-                                            timeout=5.0,
-                                        )
-                                    )
-                                self.attempt_registry.mark_failed(
-                                    oa.attempt_id, FailureCategory.EXECUTION_FAILURE, "Superseded by primary completion", None
-                                )
-                    if spec.job_id and decision:
-                        asyncio.create_task(self._maybe_speculative_steal_straggler(decision.selected_worker_id, spec.job_id))
-                        self.attempt_registry.mark_succeeded(attempt_id, result)
-
-                        other_attempts = [
-                            a for a in self.attempt_registry.list_attempts_for_workload(workload_id)
-                            if a.attempt_id != attempt_id and a.status in (AttemptStatus.ASSIGNED, AttemptStatus.RUNNING)
-                        ]
-                        for oa in other_attempts:
-                            if oa.worker_id:
-                                other_worker = self.registry.get_worker(oa.worker_id)
-                                if other_worker:
-                                    encoded_id = quote(oa.attempt_id, safe="")
-                                    asyncio.create_task(
-                                        client.post(
-                                            f"{other_worker.endpoint_url}/api/v1/executions/{encoded_id}/cancel",
-                                            headers=self._worker_control_headers(),
-                                            timeout=5.0,
-                                        )
-                                    )
-                                self.attempt_registry.mark_failed(
-                                    oa.attempt_id, FailureCategory.EXECUTION_FAILURE, "Superseded by speculative completion", None
-                                )
+                won = self._try_complete_workload(
+                    workload_id,
+                    spec,
+                    attempt_id,
+                    result,
+                    "Superseded by speculative completion",
+                )
+                if won and spec.job_id:
+                    self._spawn_tracked_task(
+                        self._maybe_speculative_steal_straggler(target_worker_id, spec.job_id)
+                    )
             else:
-                self.attempt_registry.mark_failed(attempt_id, result.failure_category, result.error_message, result)
+                cur_att = self.attempt_registry.get_attempt(attempt_id)
+                if cur_att is not None and cur_att.status not in TERMINAL_ATTEMPT_STATUSES:
+                    self.attempt_registry.mark_failed(
+                        attempt_id, result.failure_category, result.error_message, result
+                    )
+        except asyncio.CancelledError:
+            cur_att = self.attempt_registry.get_attempt(attempt_id)
+            if cur_att is not None and cur_att.status not in TERMINAL_ATTEMPT_STATUSES:
+                self.attempt_registry.mark_failed(
+                    attempt_id, FailureCategory.EXECUTION_FAILURE, "Speculative attempt cancelled", None
+                )
+            raise
         except Exception as exc:
-            self.attempt_registry.mark_failed(attempt_id, FailureCategory.EXECUTION_FAILURE, str(exc), None)
+            cur_att = self.attempt_registry.get_attempt(attempt_id)
+            if cur_att is not None and cur_att.status not in TERMINAL_ATTEMPT_STATUSES:
+                self.attempt_registry.mark_failed(
+                    attempt_id, FailureCategory.EXECUTION_FAILURE, str(exc), None
+                )
 
     async def drain_worker(self, worker_id: str) -> None:
         """Recover ordinary work and whole execution groups using existing checkpoints.
@@ -1550,10 +1730,12 @@ class WorkloadOrchestrator:
         # Find ordinary workloads selected on this worker. Group workloads
         # are handled from the durable attempt membership above, not the
         # leader-only placement decision stored on WorkloadRecord.
+        worker_info = self.registry.get_worker(worker_id)
+        is_offline = worker_info is not None and worker_info.status == WorkerStatus.OFFLINE
         with self.workload_registry._lock:
             active_workloads = [
                 wid for wid, record in self.workload_registry._workloads.items()
-                if (record.state == WorkloadState.PLACED or (record.state == WorkloadState.EXECUTING and getattr(self.registry.get_worker(worker_id), "status", None) == WorkerStatus.OFFLINE))
+                if (record.state == WorkloadState.PLACED or (record.state == WorkloadState.EXECUTING and is_offline))
                 and record.placement_decision is not None
                 and record.placement_decision.selected_worker_id == worker_id
                 and wid not in group_workload_ids

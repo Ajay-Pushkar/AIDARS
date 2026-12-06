@@ -3,6 +3,7 @@
 Collects CPU, RAM, GPU, and VRAM metrics to build the WorkerResourceProfile.
 """
 
+import math
 import os
 import socket
 import time
@@ -45,8 +46,19 @@ class WorkerResourceMonitor:
         cpu_cores = cpu_cores_logical
         cpu_util = psutil.cpu_percent(interval=None)
 
-        freq = psutil.cpu_freq()
-        cpu_freq_mhz = float(freq.current) if freq and getattr(freq, "current", None) and freq.current > 0 else 3000.0
+        try:
+            freq = psutil.cpu_freq()
+        except Exception:
+            freq = None
+        raw_freq = getattr(freq, "current", None)
+        cpu_freq_mhz = 3000.0
+        if raw_freq is not None:
+            try:
+                freq_val = float(raw_freq)
+                if math.isfinite(freq_val) and freq_val >= 100.0:
+                    cpu_freq_mhz = freq_val
+            except (TypeError, ValueError):
+                pass
 
         mem = psutil.virtual_memory()
         ram_total = mem.total

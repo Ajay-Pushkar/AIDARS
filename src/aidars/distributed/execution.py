@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import stat
+import sys
 import time
 from typing import Dict, Optional, Set
 import re
@@ -44,15 +45,19 @@ class ExecutionManager:
 
     def cleanup_sandbox(self, workdir: str) -> None:
         """Safely clean up sandbox directory, clearing Windows read-only bits if encountered."""
-        def _handle_remove_readonly(func, path, exc_info):
+        def _handle_remove_readonly(func, path, exc_info=None):
             try:
-                os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+                mode = stat.S_IRWXU if os.path.isdir(path) else (stat.S_IWRITE | stat.S_IREAD)
+                os.chmod(path, mode)
                 func(path)
             except Exception:
                 pass
         if os.path.exists(workdir):
             try:
-                shutil.rmtree(workdir, onerror=_handle_remove_readonly)
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(workdir, onexc=_handle_remove_readonly)
+                else:
+                    shutil.rmtree(workdir, onerror=_handle_remove_readonly)
             except Exception as e:
                 logger.warning(f"Failed to cleanup workdir {workdir}: {e}")
 
@@ -72,7 +77,7 @@ class ExecutionManager:
                 output_asset_hashes=set(),
                 execution_duration_seconds=0.0,
                 error_message=f"Invalid workload sandbox directory: {exc}",
-                failure_category=FailureCategory.INPUT_VALIDATION_ERROR,
+                failure_category=FailureCategory.INVALID_INPUT,
             )
         
         inputs_dir = os.path.join(workdir, "inputs")
@@ -150,29 +155,33 @@ class ExecutionManager:
                             except OSError:
                                 pass
 
-                        # Fix #6: Stage .blend and .py aliases in inputs/
-                        params = spec.parameters or {}
-                        if (
-                            params.get("scene_file_hash") == h
-                            or params.get("input_file_hash") == h
-                            or params.get("scene_hash") == h
-                        ):
-                            blend_dest = os.path.join(inputs_dir, f"{h}.blend")
-                            if not os.path.exists(blend_dest):
-                                try:
-                                    os.link(dest_path, blend_dest)
-                                except OSError:
-                                    shutil.copy2(dest_path, blend_dest)
-                        if (
-                            params.get("remap_script_hash") == h
-                            or params.get("script_hash") == h
-                        ):
-                            py_dest = os.path.join(inputs_dir, f"{h}.py")
-                            if not os.path.exists(py_dest):
-                                try:
-                                    os.link(dest_path, py_dest)
-                                except OSError:
-                                    shutil.copy2(dest_path, py_dest)
+                    # Fix #6: Stage .blend and .py aliases in inputs/ regardless of link vs copy2
+                    params = spec.parameters or {}
+                    norm_h = h.strip().lower()
+                    scene_hashes = {
+                        str(params.get(k)).strip().lower()
+                        for k in ("scene_file_hash", "input_file_hash", "scene_hash")
+                        if params.get(k) is not None
+                    }
+                    if norm_h in scene_hashes:
+                        blend_dest = os.path.join(inputs_dir, f"{h}.blend")
+                        if not os.path.exists(blend_dest):
+                            try:
+                                os.link(dest_path, blend_dest)
+                            except OSError:
+                                shutil.copy2(dest_path, blend_dest)
+                    script_hashes = {
+                        str(params.get(k)).strip().lower()
+                        for k in ("remap_script_hash", "script_hash")
+                        if params.get(k) is not None
+                    }
+                    if norm_h in script_hashes:
+                        py_dest = os.path.join(inputs_dir, f"{h}.py")
+                        if not os.path.exists(py_dest):
+                            try:
+                                os.link(dest_path, py_dest)
+                            except OSError:
+                                shutil.copy2(dest_path, py_dest)
                 except Exception as exc:
                     return WorkloadExecutionResult(
                         workload_id=workload_id,
@@ -241,6 +250,10 @@ class ExecutionManager:
                 stdout_snip = None
                 stderr_snip = "Execution cancelled by request"
         except Exception as exc:
+            try:
+                await runtime.cancel()
+            except Exception:
+                pass
             success = False
             stdout_snip = None
             stderr_snip = f"Runtime error: {exc}"
@@ -346,6 +359,15 @@ class ExecutionManager:
         except Exception as e:
             logger.warning(f"Failed to cleanup workdir {workdir}: {e}")
 
+        exit_code = getattr(runtime, "last_exit_code", None)
+        if final_success:
+            error_msg = None
+        else:
+            header = f"Execution failed (exit_code={exit_code})" if exit_code is not None else "Execution failed"
+            stderr_part = f"\nstderr:\n{stderr_snip[-1500:]}" if stderr_snip else ""
+            stdout_part = f"\nstdout:\n{stdout_snip[-1000:]}" if stdout_snip else ""
+            error_msg = header + stderr_part + stdout_part
+
         return WorkloadExecutionResult(
             workload_id=workload_id,
             worker_id=worker_id,
@@ -353,13 +375,11 @@ class ExecutionManager:
             output_asset_hashes=output_hashes,
             output_asset_sizes=output_sizes,
             execution_duration_seconds=duration,
+            exit_code=exit_code,
             staging_duration_seconds=staging_duration,
             output_ingestion_duration_seconds=output_ingestion_duration,
             verification_duration_seconds=verification_duration,
-            error_message=(
-                None if final_success else
-                ("Execution failed" + (f"\nstderr:\n{stderr_snip[-1500:]}" if stderr_snip else "") + (f"\nstdout:\n{stdout_snip[-1000:]}" if stdout_snip else ""))
-            ),
+            error_message=error_msg,
             stdout_snippet=stdout_snip,
             stderr_snippet=stderr_snip,
             was_checkpointed=was_checkpointed,

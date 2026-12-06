@@ -11,6 +11,7 @@ import os
 import psutil
 import platform
 import shutil
+import subprocess
 import sys
 from typing import Any, Dict, Optional, Tuple
 
@@ -100,21 +101,25 @@ def _resolve_ffmpeg_executable(executable: str) -> str:
         return found
     if os.name == "nt":
         local_appdata = os.environ.get("LOCALAPPDATA", "")
-        search_patterns = [
-            os.path.join(
-                local_appdata,
-                "Microsoft",
-                "WinGet",
-                "Packages",
-                "Gyan.FFmpeg*",
-                "**",
-                "bin",
-                "ffmpeg.exe",
-            ),
+        search_patterns = []
+        if local_appdata:
+            search_patterns.append(
+                os.path.join(
+                    local_appdata,
+                    "Microsoft",
+                    "WinGet",
+                    "Packages",
+                    "Gyan.FFmpeg*",
+                    "**",
+                    "bin",
+                    "ffmpeg.exe",
+                )
+            )
+        search_patterns.extend([
             r"C:\ffmpeg\bin\ffmpeg.exe",
             r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
             r"C:\Program Files (x86)\ffmpeg\bin\ffmpeg.exe",
-        ]
+        ])
         for pattern in search_patterns:
             matches = sorted(glob.glob(pattern, recursive=True), reverse=True)
             if matches:
@@ -140,6 +145,8 @@ def resolve_executable_path(executable: str) -> str:
     if base in ("ffmpeg", "ffmpeg.exe"):
         return _resolve_ffmpeg_executable(executable)
     if base in ("python", "python3", "python.exe"):
+        if (os.path.isabs(executable) or os.sep in executable or "/" in executable) and os.path.exists(executable):
+            return executable
         return sys.executable
     found = shutil.which(executable)
     return found or executable
@@ -163,6 +170,7 @@ class RuntimeAdapter(abc.ABC):
     """
 
     supports_checkpointing: bool = False
+    last_exit_code: Optional[int] = None
 
     @abc.abstractmethod
     async def execute(
@@ -210,11 +218,13 @@ class GenericSubprocessRuntime(RuntimeAdapter):
     """
 
     supports_checkpointing: bool = False
+    last_exit_code: Optional[int] = None
 
     def __init__(self):
         self._process: Optional[asyncio.subprocess.Process] = None
         self._checkpoint_requested: bool = False
         self._cancel_requested: bool = False
+        self.last_exit_code: Optional[int] = None
 
     async def execute(
         self, spec: WorkloadSpec, workdir: str
@@ -230,7 +240,9 @@ class GenericSubprocessRuntime(RuntimeAdapter):
     async def _execute(self, spec: WorkloadSpec, workdir: str,
                        context: Optional[RuntimeExecutionContext]) -> Tuple[bool, Optional[str], Optional[str]]:
         """Executes a command using structured argv or legacy shell string."""
-        
+        self._process = None
+        self.last_exit_code = None
+
         environment = None
         if context is not None:
             environment = os.environ.copy()
@@ -273,13 +285,10 @@ class GenericSubprocessRuntime(RuntimeAdapter):
                     env.update(exec_spec.env)
                 
                 cwd = exec_spec.cwd or workdir
-                executable = exec_spec.executable
+                executable = resolve_executable_path(exec_spec.executable)
                 args = list(exec_spec.args)
-                if executable in ("python", "python3"):
-                    executable = sys.executable
 
                 if os.path.basename(executable).lower() in ("blender", "blender.exe"):
-                    executable = _resolve_blender_executable(executable)
                     # Real Blender requires the input scene path on the CLI to end with '.blend'.
                     # Create a '.blend' alias inside inputs/ for any extensionless CAS scene argument
                     # while preserving the original ExecutionSpec contract for unit tests.
@@ -306,9 +315,6 @@ class GenericSubprocessRuntime(RuntimeAdapter):
                         resolved_args.append(arg)
                     args = resolved_args
 
-                if os.path.basename(executable).lower() in ("ffmpeg", "ffmpeg.exe"):
-                    executable = _resolve_ffmpeg_executable(executable)
-
                 self._process = await asyncio.create_subprocess_exec(
                     executable,
                     *args,
@@ -323,20 +329,17 @@ class GenericSubprocessRuntime(RuntimeAdapter):
                 if not command:
                     return False, None, "No execution_spec or command specified in workload parameters"
 
-                if command.startswith("python ") or command.startswith("python3 "):
-                    parts = command.split(" ", 1)
-                    py_exe = f'"{sys.executable}"' if " " in sys.executable else sys.executable
-                    command = f"{py_exe} {parts[1]}"
-                elif command.startswith("blender ") or command.startswith("blender.exe "):
-                    parts = command.split(" ", 1)
-                    blender_exe = _resolve_blender_executable("blender")
-                    b_exe = f'"{blender_exe}"' if " " in blender_exe else blender_exe
-                    command = f"{b_exe} {parts[1]}"
-                elif command.startswith("ffmpeg ") or command.startswith("ffmpeg.exe "):
-                    parts = command.split(" ", 1)
-                    ffmpeg_exe = _resolve_ffmpeg_executable("ffmpeg")
-                    f_exe = f'"{ffmpeg_exe}"' if " " in ffmpeg_exe else ffmpeg_exe
-                    command = f"{f_exe} {parts[1]}"
+                parts = command.split(" ", 1)
+                head = parts[0]
+                rest = parts[1] if len(parts) > 1 else ""
+                if os.path.basename(head).lower() in (
+                    "python", "python3", "python.exe",
+                    "blender", "blender.exe",
+                    "ffmpeg", "ffmpeg.exe",
+                ):
+                    resolved_head = resolve_executable_path(head)
+                    quoted_head = f'"{resolved_head}"' if " " in resolved_head else resolved_head
+                    command = f"{quoted_head} {rest}".rstrip()
 
                 self._process = await asyncio.create_subprocess_shell(
                     command,
@@ -351,11 +354,12 @@ class GenericSubprocessRuntime(RuntimeAdapter):
             
             stdout = stdout_bytes.decode(errors="replace")
             stderr = stderr_bytes.decode(errors="replace")
+            self.last_exit_code = self._process.returncode
             success = self._process.returncode == 0 or self._checkpoint_requested
             
             # Limit snippet size
             stdout_snippet = stdout[-1000:] if stdout else None
-            stderr_snippet = stderr[-1000:] if stderr else None
+            stderr_snippet = stderr[-1500:] if stderr else None
             
             if self._cancel_requested:
                 return False, stdout_snippet, "Execution cancelled by request"
@@ -368,11 +372,18 @@ class GenericSubprocessRuntime(RuntimeAdapter):
             if self._cancel_requested:
                 return False, None, "Cancelled"
             return False, None, f"Execution failed: {exc}"
+        finally:
+            if self._process is not None and self._process.returncode is None:
+                try:
+                    self._terminate_process_tree(force=True)
+                    await asyncio.wait_for(self._process.wait(), timeout=1.0)
+                except BaseException:
+                    pass
             
     async def checkpoint(self) -> None:
         """Terminate the subprocess gracefully for checkpointing."""
         self._checkpoint_requested = True
-        self._terminate_process_tree()
+        self._terminate_process_tree(force=False)
 
     async def cancel(self) -> None:
         """Terminate the subprocess tree and wait for it to exit.
@@ -383,50 +394,29 @@ class GenericSubprocessRuntime(RuntimeAdapter):
         orphan process behind while the workspace is being removed.
         """
         self._cancel_requested = True
-        self._terminate_process_tree()
+        self._terminate_process_tree(force=False)
         process = self._process
         if process is None or process.returncode is not None:
             return
-        if os.name == "nt" and process.pid:
-            try:
-                import subprocess
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
-            except Exception:
-                pass
         try:
             await asyncio.wait_for(process.wait(), timeout=5.0)
         except asyncio.TimeoutError:
-            if os.name == "nt" and process.pid:
-                try:
-                    import subprocess
-                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
-                except Exception:
-                    pass
-            try:
-                proc = psutil.Process(process.pid)
-                for child in proc.children(recursive=True):
-                    try:
-                        child.kill()
-                    except psutil.NoSuchProcess:
-                        pass
-                try:
-                    proc.kill()
-                except psutil.NoSuchProcess:
-                    pass
-            except psutil.NoSuchProcess:
-                pass
+            self._terminate_process_tree(force=True)
             try:
                 await asyncio.wait_for(process.wait(), timeout=1.0)
             except (asyncio.TimeoutError, ProcessLookupError):
                 pass
 
-    def _terminate_process_tree(self):
+    def _terminate_process_tree(self, force: bool = False) -> None:
         if self._process and self._process.returncode is None:
             pid = self._process.pid
             if os.name == "nt" and pid:
                 try:
-                    import subprocess
-                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(pid)],
+                        capture_output=True,
+                        timeout=5.0,
+                    )
                 except Exception:
                     pass
             try:
@@ -434,9 +424,15 @@ class GenericSubprocessRuntime(RuntimeAdapter):
                 children = parent.children(recursive=True)
                 for child in children:
                     try:
-                        child.terminate()
+                        if force:
+                            child.kill()
+                        else:
+                            child.terminate()
                     except psutil.NoSuchProcess:
                         pass
-                parent.terminate()
+                if force:
+                    parent.kill()
+                else:
+                    parent.terminate()
             except (psutil.NoSuchProcess, ProcessLookupError):
                 pass

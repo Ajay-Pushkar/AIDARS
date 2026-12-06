@@ -353,6 +353,7 @@ class DistributedWorker:
     ) -> Dict[str, TransferResult]:
         """Synchronize required assets with missing-set calculation, locate, and streaming download."""
         t0 = time.time()
+        required_hashes = list(required_hashes)
         missing = self.calculate_missing_set(required_hashes)
         results: Dict[str, TransferResult] = {}
 

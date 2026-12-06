@@ -1054,6 +1054,7 @@ class WorkloadExecutionResult(BaseModel):
                      "is simply unknown for that hash, not an error.",
     )
     execution_duration_seconds: float
+    exit_code: Optional[int] = Field(default=None)
     error_message: Optional[str] = None
     stdout_snippet: Optional[str] = None
     stderr_snippet: Optional[str] = None
