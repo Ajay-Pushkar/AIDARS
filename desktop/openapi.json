@@ -668,6 +668,57 @@
         "title": "UIArtifactItem",
         "type": "object"
       },
+      "UIEvent": {
+        "description": "Canonical event envelope pushed over WS /api/v1/ui/events.",
+        "properties": {
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Job Id"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "timestamp": {
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "node.telemetry",
+              "job.queued",
+              "job.progress",
+              "chunk.rescued",
+              "job.completed",
+              "job.failed",
+              "error.actionable",
+              "pairing.updated"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "timestamp",
+          "type"
+        ],
+        "title": "UIEvent",
+        "type": "object"
+      },
       "UIJobArtifactsResponse": {
         "properties": {
           "artifacts": {

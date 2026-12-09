@@ -35,3 +35,10 @@ outputs/
 deploy/.env
 data/
 *.coordinator.lock
+
+# Desktop / Tauri build artifacts
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/src-tauri/resources/sidecar/aidar-engine/

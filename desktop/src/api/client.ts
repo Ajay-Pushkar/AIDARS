@@ -1,0 +1,198 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { components } from "./schema";
+
+export type ActionableError = components["schemas"]["ActionableError"];
+export type ErrorAction = components["schemas"]["ErrorAction"];
+export type BootstrapResponse = components["schemas"]["BootstrapResponse"];
+export type DetectedToolInfo = components["schemas"]["DetectedToolInfo"];
+export type HostHardwareSummary = components["schemas"]["HostHardwareSummary"];
+export type WorkerNodeSummary = components["schemas"]["WorkerNodeSummary"];
+export type JobSummary = components["schemas"]["JobSummary"];
+export type WorkloadSchema = components["schemas"]["WorkloadSchema"];
+export type FieldSchema = components["schemas"]["FieldSchema"];
+export type SelectOption = components["schemas"]["SelectOption"];
+export type UIJobSubmitRequest = components["schemas"]["UIJobSubmitRequest"];
+export type UIJobSubmitResponse = components["schemas"]["UIJobSubmitResponse"];
+export type UIJobCancelResponse = components["schemas"]["UIJobCancelResponse"];
+export type UIArtifactItem = components["schemas"]["UIArtifactItem"];
+export type UIJobArtifactsResponse = components["schemas"]["UIJobArtifactsResponse"];
+export type UIPairRequest = components["schemas"]["UIPairRequest"];
+export type UIPairResponse = components["schemas"]["UIPairResponse"];
+export type PairingSession = components["schemas"]["PairingSession"];
+export type PairingRedeemResult = components["schemas"]["PairingRedeemResult"];
+export type ToolSettingUpdateRequest = components["schemas"]["ToolSettingUpdateRequest"];
+export type UIShutdownResponse = components["schemas"]["UIShutdownResponse"];
+export type UIEvent = components["schemas"]["UIEvent"];
+
+export interface SidecarConnection {
+  base_url: string;
+  ws_url: string;
+  token: string;
+}
+
+export class AidarActionableError extends Error {
+  public readonly actionable: ActionableError;
+  public readonly status: number;
+
+  constructor(actionable: ActionableError, status = 500) {
+    super(actionable.message);
+    this.name = "AidarActionableError";
+    this.actionable = actionable;
+    this.status = status;
+  }
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function normalizeActionableError(raw: unknown, fallbackStatus: number): ActionableError {
+  if (
+    raw &&
+    typeof raw === "object" &&
+    "code" in raw &&
+    "title" in raw &&
+    "message" in raw &&
+    "action" in raw
+  ) {
+    return raw as ActionableError;
+  }
+  return {
+    code: "INTERNAL_ENGINE_ERROR",
+    title: "Local engine connection issue",
+    message:
+      fallbackStatus === 0
+        ? "Could not reach the local AIDAR engine on this PC. Try restarting the app."
+        : "AIDAR hit an unexpected local engine issue. Please export diagnostics if it persists.",
+    recoverable: true,
+    action: {
+      type: "EXPORT_DIAGNOSTICS",
+      label: "Copy diagnostics",
+      payload: { http_status: fallbackStatus },
+    },
+  };
+}
+
+let cachedConnectionPromise: Promise<SidecarConnection> | null = null;
+
+export function resetConnectionCache(): void {
+  cachedConnectionPromise = null;
+}
+
+export async function getSidecarConnection(): Promise<SidecarConnection> {
+  if (cachedConnectionPromise) {
+    return cachedConnectionPromise;
+  }
+
+  cachedConnectionPromise = (async () => {
+    if (isTauriRuntime()) {
+      const conn = await invoke<SidecarConnection>("get_sidecar_connection");
+      return {
+        base_url: conn.base_url.replace(/\/+$/, ""),
+        ws_url: conn.ws_url,
+        token: conn.token,
+      };
+    }
+
+    const baseUrl = (
+      (import.meta.env.VITE_AIDAR_API_URL as string | undefined) || "http://127.0.0.1:8088"
+    ).replace(/\/+$/, "");
+    const wsBase = baseUrl.replace(/^http/i, "ws");
+    const token = (import.meta.env.VITE_AIDAR_API_TOKEN as string | undefined) || "";
+    return {
+      base_url: baseUrl,
+      ws_url: `${wsBase}/api/v1/ui/events`,
+      token,
+    };
+  })();
+
+  return cachedConnectionPromise;
+}
+
+async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  let conn: SidecarConnection;
+  try {
+    conn = await getSidecarConnection();
+  } catch (err) {
+    throw new AidarActionableError(
+      normalizeActionableError(
+        {
+          code: "INTERNAL_ENGINE_ERROR",
+          title: "AIDAR engine failed to start",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Desktop shell could not connect to the local AIDAR engine.",
+          recoverable: true,
+          action: { type: "RESTART_APP", label: "Restart AIDAR", payload: {} },
+        },
+        0
+      ),
+      0
+    );
+  }
+
+  const headers = new Headers(init.headers);
+  if (conn.token) {
+    headers.set("Authorization", `Bearer ${conn.token}`);
+  }
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  let resp: Response;
+  try {
+    resp = await fetch(`${conn.base_url}${path}`, {
+      ...init,
+      headers,
+    });
+  } catch {
+    throw new AidarActionableError(normalizeActionableError(null, 0), 0);
+  }
+
+  const text = await resp.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!resp.ok) {
+    throw new AidarActionableError(normalizeActionableError(parsed, resp.status), resp.status);
+  }
+
+  return parsed as T;
+}
+
+export const aidarApi = {
+  getBootstrap: (): Promise<BootstrapResponse> => apiRequest("/api/v1/ui/bootstrap"),
+  getCatalog: (): Promise<WorkloadSchema[]> => apiRequest("/api/v1/ui/workloads/catalog"),
+  submitJob: (payload: UIJobSubmitRequest): Promise<UIJobSubmitResponse> =>
+    apiRequest("/api/v1/ui/jobs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  cancelJob: (jobId: string): Promise<UIJobCancelResponse> =>
+    apiRequest(`/api/v1/ui/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: "POST",
+    }),
+  getJobArtifacts: (jobId: string): Promise<UIJobArtifactsResponse> =>
+    apiRequest(`/api/v1/ui/jobs/${encodeURIComponent(jobId)}/artifacts`),
+  pairNode: (payload: UIPairRequest): Promise<UIPairResponse> =>
+    apiRequest("/api/v1/ui/nodes/pair", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  setToolPath: (payload: ToolSettingUpdateRequest): Promise<DetectedToolInfo> =>
+    apiRequest("/api/v1/ui/settings/tools", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  shutdown: (): Promise<UIShutdownResponse> =>
+    apiRequest("/api/v1/ui/shutdown", {
+      method: "POST",
+    }),
+};

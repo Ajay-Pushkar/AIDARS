@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
 from pydantic import BaseModel, Field
 
 from aidars.adapters.blender.adapter import BlenderAdapter
@@ -49,7 +50,7 @@ from aidars.ui_api.errors import (
     register_ui_error_handlers,
     unauthorized_session_error,
 )
-from aidars.ui_api.events import UIEventBus
+from aidars.ui_api.events import UIEvent, UIEventBus
 from aidars.ui_api.pairing import PairingManager, PairingRedeemResult, PairingSession, TransportMode
 
 logger = logging.getLogger(__name__)
@@ -967,4 +968,22 @@ def create_ui_api_app(
             if path.startswith("/api/v1/") and not path.startswith("/api/v1/ui"):
                 app.router.routes.append(route)
 
+    def _custom_openapi() -> Dict[str, Any]:
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = get_openapi(
+            title=app.title,
+            version=app.version,
+            description=app.description,
+            routes=app.routes,
+        )
+        schemas = schema.setdefault("components", {}).setdefault("schemas", {})
+        schemas.setdefault(
+            "UIEvent",
+            UIEvent.model_json_schema(ref_template="#/components/schemas/{model}"),
+        )
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = _custom_openapi  # type: ignore[method-assign]
     return app
