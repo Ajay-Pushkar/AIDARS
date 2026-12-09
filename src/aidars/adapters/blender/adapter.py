@@ -13,6 +13,7 @@ from aidars.adapters.blender.fluid_cache import (
     attach_fluid_cache_to_render_spec,
     build_phase1_bake_workload_spec,
     detect_physics_domains,
+    restore_chronological_frame_names,
 )
 from aidars.adapters.blender.intelligence.scene_engine import SceneEngine
 from aidars.adapters.blender.single_frame import (
@@ -32,6 +33,48 @@ from aidars.core.assets.manager import AssetManager
 from aidars.distributed.models import ExecutionSpec, OutputVerificationPolicy, WorkloadSpec
 from aidars.distributed.placement import compute_worker_throughput_score
 from aidars.distributed.runtime import resolve_executable_path
+
+
+BLENDER_FRAME_MANIFEST_POSTPASS_CODE = """
+import hashlib
+import json
+import os
+import bpy
+
+def _aidar_write_frame_manifest():
+    scene = bpy.context.scene
+    candidates = []
+    try:
+        rpath = str(getattr(scene.render, "filepath", "") or "")
+        if rpath:
+            rdir = os.path.dirname(bpy.path.abspath(rpath))
+            if rdir and os.path.isdir(rdir):
+                candidates.append(rdir)
+    except Exception:
+        pass
+    cwd_out = os.path.abspath("outputs")
+    if cwd_out not in candidates and os.path.isdir(cwd_out):
+        candidates.append(cwd_out)
+    out_dir = candidates[0] if candidates else cwd_out
+    os.makedirs(out_dir, exist_ok=True)
+    manifest = {}
+    for fn in sorted(os.listdir(out_dir)):
+        if fn in ("frame_manifest.json", "bake_meta.json") or fn.endswith((".json", ".zip", ".tar")):
+            continue
+        full = os.path.join(out_dir, fn)
+        if not os.path.isfile(full):
+            continue
+        h = hashlib.sha256()
+        with open(full, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        manifest[h.hexdigest()] = fn
+    manifest_path = os.path.join(out_dir, "frame_manifest.json")
+    with open(manifest_path, "w", encoding="utf-8") as mf:
+        json.dump(manifest, mf, indent=2, sort_keys=True)
+
+_aidar_write_frame_manifest()
+""".strip()
 
 
 @dataclass(frozen=True)
@@ -221,7 +264,7 @@ BLENDER_UNIVERSAL_PREPASS_CODE = (
 )
 
 
-def prepare_self_contained_blend(blend_path: str) -> str:
+def prepare_self_contained_blend(blend_path: str, load_user_addons: bool = False) -> str:
     """Pack all external textures/dependencies into the .blend file for multi-PC CAS staging."""
     if not blend_path or not os.path.exists(blend_path) or not os.path.isfile(blend_path):
         return blend_path
@@ -245,11 +288,14 @@ def prepare_self_contained_blend(blend_path: str) -> str:
         if blender_bin and os.path.exists(blender_bin):
             packed_path = f"{os.path.splitext(blend_path)[0]}_packed.blend"
             shutil.copy2(blend_path, packed_path)
-            cmd = [
-                blender_bin, "-b", packed_path,
+            cmd = [blender_bin]
+            if not load_user_addons:
+                cmd.append("--factory-startup")
+            cmd.extend([
+                "-b", packed_path,
                 "--python-expr",
                 "import bpy; bpy.ops.file.make_paths_absolute(); bpy.ops.object.make_local(type='ALL'); bpy.ops.file.pack_all(); bpy.ops.wm.save_mainfile()",
-            ]
+            ])
             subprocess.run(cmd, capture_output=True, timeout=60.0)
             if os.path.exists(packed_path) and os.path.getsize(packed_path) > 0:
                 return packed_path
@@ -365,7 +411,11 @@ class BlenderAdapter(ApplicationAdapter):
         input_file_hash: Optional[str] = None
         staged_blend_path = input_path
         if input_path and os.path.exists(input_path) and os.path.isfile(input_path):
-            staged_blend_path = prepare_self_contained_blend(input_path)
+            if self.asset_manager is not None or bool(request.get("pack_external_assets", False)):
+                staged_blend_path = prepare_self_contained_blend(
+                    input_path,
+                    load_user_addons=bool(request.get("load_user_addons", False)),
+                )
             hasher = hashlib.sha256()
             with open(staged_blend_path, "rb") as f:
                 while chunk_data := f.read(65536):
@@ -409,6 +459,8 @@ class BlenderAdapter(ApplicationAdapter):
                 p["engine"] = request["engine"]
             if "blender_executable" in request:
                 p["blender_executable"] = request["blender_executable"]
+            if "load_user_addons" in request:
+                p["load_user_addons"] = bool(request["load_user_addons"])
             if enable_aov_passes:
                 p["enable_aov_passes"] = True
             if input_file_hash:
@@ -571,6 +623,7 @@ class BlenderAdapter(ApplicationAdapter):
                             "frame_start": frame_start,
                             "frame_end": frame_end,
                             "chunk_index": grp.group_index,
+                            "layer_index": grp.group_index,
                             "single_frame_mode": SingleFrameSplitMode.RENDER_LAYER_COLLECTIONS.value,
                             "collection_names": list(grp.collection_names),
                             "shared_light_collections": shared_lights,
@@ -739,7 +792,10 @@ class BlenderAdapter(ApplicationAdapter):
         remap_script_hash = params.get("remap_script_hash")
         engine = params.get("engine")
 
-        args: List[str] = ["-b", f"inputs/{scene_hash}"]
+        args: List[str] = []
+        if not bool(params.get("load_user_addons", False)):
+            args.append("--factory-startup")
+        args.extend(["-b", f"inputs/{scene_hash}"])
         if engine:
             args.extend(["-E", str(engine)])
         if remap_script_hash:
@@ -761,6 +817,7 @@ class BlenderAdapter(ApplicationAdapter):
                 assigned_collections=params.get("collection_names") or [],
                 shared_light_collections=params.get("shared_light_collections") or [],
                 enable_aov_passes=bool(params.get("enable_aov_passes", False)),
+                layer_index=int(params.get("layer_index", params.get("chunk_index", 0))),
             )
             args.extend(["--python-expr", coll_expr])
         elif sf_mode == SingleFrameSplitMode.MONTE_CARLO_SAMPLES.value and "samples" in params:
@@ -779,6 +836,7 @@ class BlenderAdapter(ApplicationAdapter):
             "-s", str(start_frame),
             "-e", str(end_frame),
             "-a",
+            "--python-expr", BLENDER_FRAME_MANIFEST_POSTPASS_CODE,
         ])
 
         env: Dict[str, str] = {}

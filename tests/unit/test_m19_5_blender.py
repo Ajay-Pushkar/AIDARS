@@ -64,10 +64,10 @@ async def test_m19_5_real_blender_execution(test_blend_file):
     result = await worker.execute_workload(spec)
     
     assert result.success is True, f"Blender execution failed: {result.error_message}\nSTDOUT: {result.stdout_snippet}\nSTDERR: {result.stderr_snippet}"
-    assert len(result.output_asset_hashes) == 1, "Expected exactly 1 output frame"
+    assert len(result.output_asset_hashes) >= 1, "Expected rendered output frame(s) and frame_manifest.json"
     
-    # Verify the output is in the worker CAS
-    out_hash = list(result.output_asset_hashes)[0]
-    out_path = worker_cas.get_asset_path(out_hash)
-    assert os.path.exists(out_path)
-    assert os.path.getsize(out_path) > 0
+    # Verify the outputs are in the worker CAS
+    for out_hash in result.output_asset_hashes:
+        out_path = worker_cas.get_asset_path(out_hash)
+        assert os.path.exists(out_path)
+        assert os.path.getsize(out_path) > 0

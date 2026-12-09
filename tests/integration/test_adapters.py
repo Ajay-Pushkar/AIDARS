@@ -49,8 +49,8 @@ def test_blender_adapter_produces_generic_workload():
     # M14.6: execution spec generation
     exec_spec = adapter.build_execution_spec(specs[0])
     assert exec_spec.executable == "blender"
-    assert exec_spec.args[0] == "-b"
-    assert exec_spec.args[1].startswith("inputs/")
+    assert exec_spec.args[:2] == ["--factory-startup", "-b"]
+    assert exec_spec.args[2].startswith("inputs/")
 
 def test_llm_adapter_produces_generic_workload():
     adapter = LLMAdapter()

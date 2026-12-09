@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import subprocess
 import tarfile
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -557,9 +559,14 @@ def test_fluid_bake_and_override_scripts_and_pipeline_specs() -> None:
     ast.parse(bake_script)
     ast.parse(override_script)
     assert "OPENVDB" in bake_script
-    assert "fluid_cache_bundle.tar" in bake_script
+    assert "REPLAY" in bake_script
+    assert "BOBJECT" in bake_script
+    assert "scene.frame_set" in bake_script
+    assert "fluid_vdb_cache.zip" in bake_script
+    assert "bake_meta.json" in bake_script
     assert "cache_directory" in override_script
     assert "aidar_fluid_cache.json" in override_script
+    assert "transmission_bounces" in override_script
 
     workers = [_make_worker(0, cpus=4, ram_gb=8.0), _make_worker(1, cpus=16, ram_gb=32.0)]
     scene_hash = "a" * 64
@@ -642,10 +649,16 @@ def test_fluid_cache_live_blender_detection_bake_and_override(tmp_path: Path) ->
         text=True,
         timeout=120.0,
     )
-    bundle = bake_sandbox / "outputs" / "fluid_cache_bundle.tar"
+    bundle = bake_sandbox / "outputs" / "fluid_vdb_cache.zip"
+    meta_file = bake_sandbox / "outputs" / "bake_meta.json"
     assert bundle.exists()
-    with tarfile.open(bundle, "r") as tf:
-        names = tf.getnames()
+    assert meta_file.exists()
+    meta_data = json.loads(meta_file.read_text(encoding="utf-8"))
+    assert meta_data["cache_type"] == "REPLAY"
+    assert meta_data["cache_mesh_format"] == "BOBJECT"
+    assert len(meta_data["domains"]) == 1
+    with zipfile.ZipFile(bundle, "r") as zf:
+        names = zf.namelist()
         assert "aidar_fluid_cache.json" in names
         assert any(n.endswith(".vdb") for n in names)
 

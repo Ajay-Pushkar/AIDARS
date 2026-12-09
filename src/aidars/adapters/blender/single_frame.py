@@ -234,7 +234,7 @@ def _load_exr_via_blender(exr_paths: Sequence[Path], blender_executable: Optiona
         env = os.environ.copy()
         env["AIDAR_EXR_CFG"] = str(cfg_path)
         proc = subprocess.run(
-            [exe, "-b", "--factory-startup", "--python-expr", script],
+            [exe, "--factory-startup", "-b", "--python-expr", script],
             env=env,
             capture_output=True,
             text=True,
@@ -278,7 +278,7 @@ def _save_exr_via_blender(arr: np.ndarray, output_path: Path, blender_executable
         env = os.environ.copy()
         env["AIDAR_EXR_CFG"] = str(cfg_path)
         proc = subprocess.run(
-            [exe, "-b", "--factory-startup", "--python-expr", script],
+            [exe, "--factory-startup", "-b", "--python-expr", script],
             env=env,
             capture_output=True,
             text=True,
@@ -470,7 +470,7 @@ def _fuse_via_blender(
         env = os.environ.copy()
         env["AIDAR_FUSE_CFG"] = str(cfg_path)
         proc = subprocess.run(
-            [blender_executable, "-b", "--factory-startup", "--python-expr", script],
+            [blender_executable, "--factory-startup", "-b", "--python-expr", script],
             env=env,
             capture_output=True,
             text=True,
@@ -1030,7 +1030,7 @@ def inspect_blender_collections_and_physics(
         "print('AIDAR_INSPECT_JSON_END')\n"
     )
     proc = subprocess.run(
-        [exe, "-b", "--factory-startup", str(bpath), "--python-expr", script],
+        [exe, "--factory-startup", "-b", str(bpath), "--python-expr", script],
         capture_output=True,
         text=True,
         timeout=timeout_seconds,
@@ -1308,13 +1308,16 @@ def build_collection_isolation_script(
     assigned_collections: Sequence[str],
     shared_light_collections: Sequence[str] = (),
     enable_aov_passes: bool = False,
+    layer_index: int = 0,
 ) -> str:
     """Build Blender Python snippet isolating assigned collections with transparent RGBA / AOV output."""
     keep_names = list(dict.fromkeys([*assigned_collections, *shared_light_collections]))
+    transparent_flag = bool(int(layer_index) > 0)
     lines = [
         "import bpy",
         "scene = bpy.context.scene",
-        "scene.render.film_transparent = True",
+        "scene.use_nodes = False",
+        f"scene.render.film_transparent = {transparent_flag!r}",
         "scene.render.image_settings.color_mode = 'RGBA'",
         f"_keep = set({keep_names!r})",
         "view_layer = bpy.context.view_layer",

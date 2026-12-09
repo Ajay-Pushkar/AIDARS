@@ -216,13 +216,14 @@ bpy.ops.wm.save_as_mainfile(filepath="{blend_posix}")
         output_hashes = exec_result.get("output_asset_hashes", [])
         assert len(output_hashes) > 0, "No output artifacts harvested by worker"
 
-        output_hash = output_hashes[0]
-        output_path = worker_exec.cas.get_asset_path(output_hash)
-        assert os.path.exists(output_path), "Worker did not ingest output artifact into its CAS"
-
-        with open(output_path, "rb") as f:
-            header = f.read(8)
-            assert header == b"\x89PNG\r\n\x1a\n", "Rendered artifact is not a valid PNG signature"
+        png_found = False
+        for output_hash in output_hashes:
+            output_path = worker_exec.cas.get_asset_path(output_hash)
+            assert os.path.exists(output_path), "Worker did not ingest output artifact into its CAS"
+            with open(output_path, "rb") as f:
+                if f.read(8) == b"\x89PNG\r\n\x1a\n":
+                    png_found = True
+        assert png_found, "Rendered artifacts did not include a valid PNG signature"
 
     finally:
         if worker_source:

@@ -341,3 +341,149 @@ def test_blender_adapter_wires_proportional_frames_tiles_mc_and_fluid_bake() -> 
     for render_spec in fluid_specs[1:]:
         assert fluid_specs[0].workload_id in render_spec.depends_on
         assert "cache_directory" in "\n".join(render_spec.execution_spec.args)
+
+
+def test_blender_factory_startup_flag_ordering_and_opt_out() -> None:
+    """Fix #1: --factory-startup is placed immediately before -b unless load_user_addons=True."""
+    from aidars.adapters.blender.fluid_cache import build_phase1_bake_workload_spec, detect_physics_domains
+
+    workers = [_make_worker("n-1", cpus=8, ram_gb=16.0)]
+    adapter = BlenderAdapter()
+    default_specs = adapter.evaluate_request({
+        "input_path": str(_FIXTURE_SCENE_JSON),
+        "frame_start": 1,
+        "frame_end": 4,
+        "active_workers": workers,
+    })
+    args = default_specs[0].execution_spec.args
+    b_idx = args.index("-b")
+    assert b_idx >= 1 and args[b_idx - 1] == "--factory-startup"
+
+    opt_out_specs = adapter.evaluate_request({
+        "input_path": str(_FIXTURE_SCENE_JSON),
+        "frame_start": 1,
+        "frame_end": 4,
+        "active_workers": workers,
+        "load_user_addons": True,
+    })
+    assert "--factory-startup" not in opt_out_specs[0].execution_spec.args
+    assert opt_out_specs[0].execution_spec.args[0] == "-b"
+
+    det = detect_physics_domains({
+        "fluid_domains": [{"object_name": "Domain", "modifier_name": "Fluid", "is_baked": False, "frame_start": 1, "frame_end": 6}]
+    })
+    bake_spec = build_phase1_bake_workload_spec("job-fs", "c" * 64, det, workers)
+    bake_b_idx = bake_spec.execution_spec.args.index("-b")
+    assert bake_b_idx >= 1 and bake_spec.execution_spec.args[bake_b_idx - 1] == "--factory-startup"
+
+
+def test_fluid_bake_synchronous_replay_bobject_and_override_transmission() -> None:
+    """Fix #2: fluid_cache uses REPLAY, BOBJECT, frame_set stepping, bake_meta.json, and zip packaging."""
+    import ast
+    from aidars.adapters.blender.fluid_cache import (
+        build_fluid_bake_script,
+        build_fluid_cache_override_script,
+    )
+
+    bake_script = build_fluid_bake_script(frame_start=1, frame_end=12, cache_format="OPENVDB")
+    override_script = build_fluid_cache_override_script(fluid_cache_hash="d" * 64)
+    ast.parse(bake_script)
+    ast.parse(override_script)
+
+    assert "ds.cache_type = 'REPLAY'" in bake_script
+    assert "ds.cache_mesh_format = 'BOBJECT'" in bake_script
+    assert "ds.use_mesh = True" in bake_script
+    assert "scene.frame_set(f)" in bake_script
+    assert "evaluated_depsgraph_get()" in bake_script
+    assert "max_liquid_verts" in bake_script
+    assert "bake_meta.json" in bake_script
+    assert "fluid_vdb_cache.zip" in bake_script
+
+    assert "zipfile.is_zipfile" in override_script
+    assert "ds.cache_type = 'REPLAY'" in override_script
+    assert "ds.cache_mesh_format = 'BOBJECT'" in override_script
+    assert "transmission_bounces" in override_script
+
+
+def test_collection_isolation_disables_compositor_and_sets_layer_film_transparent() -> None:
+    """Fix #3: Layer 0 renders opaque sky/bg (film_transparent=False), Layer 1+ renders RGBA alpha, compositor disabled."""
+    import ast
+    from aidars.adapters.blender.single_frame import build_collection_isolation_script
+
+    s0 = build_collection_isolation_script(["Background"], shared_light_collections=["Sun"], layer_index=0)
+    s1 = build_collection_isolation_script(["Hero"], shared_light_collections=["Sun"], layer_index=1)
+    ast.parse(s0)
+    ast.parse(s1)
+
+    assert "scene.use_nodes = False" in s0
+    assert "scene.render.film_transparent = False" in s0
+    assert "scene.use_nodes = False" in s1
+    assert "scene.render.film_transparent = True" in s1
+
+    workers = [_make_worker("n-low", cpus=4, ram_gb=8.0), _make_worker("n-high", cpus=16, ram_gb=32.0)]
+    adapter = BlenderAdapter()
+    specs = adapter.evaluate_request({
+        "input_path": str(_FIXTURE_SCENE_JSON),
+        "frame_start": 1,
+        "frame_end": 1,
+        "active_workers": workers,
+        "single_frame_mode": "render_layer_collections",
+        "collections": [
+            {"name": "BgArch", "poly_count": 100_000, "depth_order": 20.0, "estimated_bvh_ram_bytes": int(0.4 * 1024**3)},
+            {"name": "FgHero", "poly_count": 3_000_000, "depth_order": 2.0, "estimated_bvh_ram_bytes": int(1.6 * 1024**3)},
+        ],
+    })
+    assert len(specs) == 2
+    by_idx = {s.parameters["layer_index"]: "\n".join(s.execution_spec.args) for s in specs}
+    assert "scene.use_nodes = False" in by_idx[0]
+    assert "scene.render.film_transparent = False" in by_idx[0]
+    assert "scene.use_nodes = False" in by_idx[1]
+    assert "scene.render.film_transparent = True" in by_idx[1]
+
+
+def test_restore_chronological_frame_names_from_shuffled_cas_blobs(tmp_path: Path) -> None:
+    """Fix #4: Adapter emits postpass manifest writer and restore_chronological_frame_names unshuffles CAS blobs."""
+    import hashlib
+    import json
+    from aidars.adapters.blender.adapter import restore_chronological_frame_names
+    from aidars.adapters.blender.fluid_cache import restore_chronological_frame_names as reexported_restore
+
+    assert reexported_restore is restore_chronological_frame_names
+
+    adapter = BlenderAdapter()
+    specs = adapter.evaluate_request({
+        "input_path": str(_FIXTURE_SCENE_JSON),
+        "frame_start": 1,
+        "frame_end": 4,
+        "active_workers": [_make_worker("n-1", cpus=8, ram_gb=16.0)],
+    })
+    assert "frame_manifest.json" in "\n".join(specs[0].execution_spec.args)
+
+    cas_dir = tmp_path / "cas_blobs"
+    cas_dir.mkdir()
+    manifest: dict[str, str] = {}
+    blob_paths: list[Path] = []
+    for frame_num in (4, 1, 3, 2):  # Deliberately shuffled creation/pull order
+        payload = f"FAKE_PNG_FRAME_{frame_num:04d}".encode("utf-8")
+        digest = hashlib.sha256(payload).hexdigest()
+        blob = cas_dir / digest  # Extensionless CAS blob name
+        blob.write_bytes(payload)
+        blob_paths.append(blob)
+        manifest[digest] = f"frame_{frame_num:06d}.png"
+
+    # Manifest itself stored as extensionless CAS hash blob (just like worker artifact staging)
+    manifest_bytes = json.dumps(manifest).encode("utf-8")
+    manifest_blob = cas_dir / hashlib.sha256(manifest_bytes).hexdigest()
+    manifest_blob.write_bytes(manifest_bytes)
+
+    dest = tmp_path / "restored_frames"
+    restored = restore_chronological_frame_names([blob_paths[0], manifest_blob, blob_paths[1], blob_paths[2], blob_paths[3]], dest)
+
+    assert [p.name for p in restored] == [
+        "frame_000001.png",
+        "frame_000002.png",
+        "frame_000003.png",
+        "frame_000004.png",
+    ]
+    for idx, p in enumerate(restored, start=1):
+        assert p.read_bytes() == f"FAKE_PNG_FRAME_{idx:04d}".encode("utf-8")

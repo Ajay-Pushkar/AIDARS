@@ -107,16 +107,25 @@ async def test_e2e_t4_workload_01_live_blender_multi_worker_animation_cluster(tm
 
         # Verify actual rendered PNG artifacts in worker CAS have expected 48x48 dimensions
         png_checked = 0
+        manifest_count = 0
         for art in arts:
             ch = art["content_hash"]
             for dw in cluster.workers.values():
                 if dw.cas.has_asset(ch):
-                    arr = load_rgba_array(Path(dw.cas.get_asset_path(ch)))
+                    asset_path = Path(dw.cas.get_asset_path(ch))
+                    header = asset_path.read_bytes()[:8]
+                    if header.lstrip().startswith(b"{"):
+                        manifest_data = json.loads(asset_path.read_text(encoding="utf-8"))
+                        assert isinstance(manifest_data, dict)
+                        manifest_count += 1
+                        break
+                    arr = load_rgba_array(asset_path)
                     assert arr.shape == (48, 48, 4)
                     assert np.std(arr[:, :, :3]) > 0.5
                     png_checked += 1
                     break
         assert png_checked >= 4
+        assert manifest_count >= 1
 
 
 @pytest.mark.asyncio

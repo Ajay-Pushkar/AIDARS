@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -49,6 +51,7 @@ def inspect_blend_physics(
     blend_path: Union[str, Path],
     blender_executable: Optional[str] = None,
     timeout_seconds: float = 60.0,
+    load_user_addons: bool = False,
 ) -> Dict[str, Any]:
     """Run a lightweight Blender background pass to inspect fluid/cloth/soft-body modifiers."""
     bpath = Path(blend_path)
@@ -116,8 +119,12 @@ def inspect_blend_physics(
         "print(json.dumps(payload))\n"
         "print('AIDAR_PHYSICS_JSON_END')\n"
     )
+    cmd = [exe]
+    if not load_user_addons:
+        cmd.append("--factory-startup")
+    cmd.extend(["-b", str(bpath), "--python-expr", script])
     proc = subprocess.run(
-        [exe, "-b", "--factory-startup", str(bpath), "--python-expr", script],
+        cmd,
         capture_output=True,
         text=True,
         timeout=timeout_seconds,
@@ -356,24 +363,43 @@ def select_bake_worker(
     )
 
 
+def _safe_domain_dirname(name: str) -> str:
+    """Sanitize a Blender object/domain name into a filesystem-safe directory name."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "domain")).strip("._")
+    return cleaned or "domain"
+
+
 def build_fluid_bake_script(
     frame_start: Optional[int] = None,
     frame_end: Optional[int] = None,
     cache_format: str = "OPENVDB",
 ) -> str:
-    """Generate a self-contained Blender Python script to bake physics into outputs/fluid_cache_bundle.tar."""
+    """Generate a self-contained Blender Python script for synchronous REPLAY multi-domain baking."""
     fmt = str(cache_format or "OPENVDB").upper()
     start_literal = "None" if frame_start is None else str(int(frame_start))
     end_literal = "None" if frame_end is None else str(int(frame_end))
 
     return (
-        "import json, os, shutil, tarfile, tempfile, bpy\n"
+        "import json, os, re, shutil, tempfile, zipfile, bpy\n"
         "scene = bpy.context.scene\n"
         f"f_start = {start_literal}\n"
         f"f_end = {end_literal}\n"
         f"cache_fmt = {fmt!r}\n"
-        "stage_root = tempfile.mkdtemp(prefix='aidar_bake_stage_')\n"
+        "start_frame = int(f_start) if f_start is not None else int(scene.frame_start)\n"
+        "end_frame = int(f_end) if f_end is not None else int(scene.frame_end)\n"
+        "cache_root = tempfile.mkdtemp(prefix='aidar_bake_stage_')\n"
+        "def _safe_name(n, used):\n"
+        "    base = re.sub(r'[^A-Za-z0-9._-]+', '_', str(n or 'domain')).strip('._') or 'domain'\n"
+        "    cand = base\n"
+        "    n_idx = 2\n"
+        "    while cand in used:\n"
+        "        cand = f'{base}_{n_idx}'\n"
+        "        n_idx += 1\n"
+        "    used.add(cand)\n"
+        "    return cand\n"
         "manifest = {'entries': []}\n"
+        "used_subdirs = set()\n"
+        "domain_records = []\n"
         "try:\n"
         "    idx = 0\n"
         "    for obj in scene.objects:\n"
@@ -381,33 +407,70 @@ def build_fluid_bake_script(
         "            mtype = str(getattr(mod, 'type', '')).upper()\n"
         "            if mtype == 'FLUID' and str(getattr(mod, 'fluid_type', '')).upper() == 'DOMAIN':\n"
         "                ds = mod.domain_settings\n"
-        "                subdir = f'fluid_{idx}'\n"
-        "                idx += 1\n"
-        "                domain_dir = os.path.join(stage_root, subdir)\n"
-        "                os.makedirs(domain_dir, exist_ok=True)\n"
-        "                ds.cache_directory = domain_dir\n"
-        "                ds.cache_type = 'ALL'\n"
+        "                safe_domain_name = _safe_name(obj.name, used_subdirs)\n"
+        "                sub_cache = os.path.join(cache_root, safe_domain_name)\n"
+        "                os.makedirs(sub_cache, exist_ok=True)\n"
+        "                ds.cache_directory = sub_cache\n"
+        "                ds.cache_type = 'REPLAY'\n"
         "                ds.cache_data_format = cache_fmt\n"
-        "                if f_start is not None:\n"
-        "                    ds.cache_frame_start = int(f_start)\n"
-        "                if f_end is not None:\n"
-        "                    ds.cache_frame_end = int(f_end)\n"
-        "                with bpy.context.temp_override(object=obj, active_object=obj):\n"
-        "                    bpy.ops.fluid.bake_all()\n"
-        "                manifest['entries'].append({'object_name': obj.name, 'modifier_name': mod.name, 'modifier_type': 'FLUID', 'subdir': subdir, 'cache_data_format': cache_fmt})\n"
+        "                try:\n"
+        "                    ds.cache_mesh_format = 'BOBJECT'\n"
+        "                except Exception:\n"
+        "                    pass\n"
+        "                if hasattr(ds, 'use_mesh'):\n"
+        "                    ds.use_mesh = True\n"
+        "                ds.cache_frame_start = start_frame\n"
+        "                ds.cache_frame_end = end_frame\n"
+        "                obj.hide_viewport = False\n"
+        "                obj.hide_render = False\n"
+        "                rec = {\n"
+        "                    'dom': obj,\n"
+        "                    'mod': mod,\n"
+        "                    'name': obj.name,\n"
+        "                    'modifier_name': mod.name,\n"
+        "                    'domain_type': str(getattr(ds, 'domain_type', '')),\n"
+        "                    'resolution': int(getattr(ds, 'resolution_max', 0) or 0),\n"
+        "                    'sub_cache': sub_cache,\n"
+        "                    'subdir': safe_domain_name,\n"
+        "                    'max_liquid_verts': 0,\n"
+        "                }\n"
+        "                domain_records.append(rec)\n"
+        "                manifest['entries'].append({\n"
+        "                    'object_name': obj.name,\n"
+        "                    'modifier_name': mod.name,\n"
+        "                    'modifier_type': 'FLUID',\n"
+        "                    'domain_type': rec['domain_type'],\n"
+        "                    'resolution': rec['resolution'],\n"
+        "                    'subdir': safe_domain_name,\n"
+        "                    'cache_type': 'REPLAY',\n"
+        "                    'cache_data_format': cache_fmt,\n"
+        "                    'cache_mesh_format': 'BOBJECT',\n"
+        "                })\n"
         "            elif mtype in ('CLOTH', 'SOFT_BODY') and hasattr(mod, 'point_cache') and mod.point_cache is not None:\n"
         "                pc = mod.point_cache\n"
         "                subdir = f'ptcache_{idx}'\n"
         "                idx += 1\n"
-        "                pc_dir = os.path.join(stage_root, subdir)\n"
+        "                pc_dir = os.path.join(cache_root, subdir)\n"
         "                os.makedirs(pc_dir, exist_ok=True)\n"
         "                pc.use_disk_cache = True\n"
         "                pc.use_external = False\n"
-        "                if f_start is not None:\n"
-        "                    pc.frame_start = int(f_start)\n"
-        "                if f_end is not None:\n"
-        "                    pc.frame_end = int(f_end)\n"
+        "                pc.frame_start = start_frame\n"
+        "                pc.frame_end = end_frame\n"
         "                manifest['entries'].append({'object_name': obj.name, 'modifier_name': mod.name, 'modifier_type': mtype, 'subdir': subdir})\n"
+        "    if domain_records:\n"
+        "        for f in range(start_frame, end_frame + 1):\n"
+        "            scene.frame_set(f)\n"
+        "            depsgraph = bpy.context.evaluated_depsgraph_get()\n"
+        "            for rec in domain_records:\n"
+        "                dom = rec['dom']\n"
+        "                eval_dom = dom.evaluated_get(depsgraph)\n"
+        "                try:\n"
+        "                    me = eval_dom.to_mesh()\n"
+        "                    if me:\n"
+        "                        rec['max_liquid_verts'] = max(rec['max_liquid_verts'], len(me.vertices))\n"
+        "                    eval_dom.to_mesh_clear()\n"
+        "                except Exception:\n"
+        "                    pass\n"
         "    if any(e['modifier_type'] in ('CLOTH', 'SOFT_BODY') for e in manifest['entries']):\n"
         "        bpy.ops.ptcache.bake_all(bake=True)\n"
         "        blend_dir = os.path.dirname(bpy.data.filepath) if bpy.data.filepath else os.getcwd()\n"
@@ -415,24 +478,56 @@ def build_fluid_bake_script(
         "            if 'blendcache_' in os.path.basename(root):\n"
         "                for e in manifest['entries']:\n"
         "                    if e['modifier_type'] in ('CLOTH', 'SOFT_BODY'):\n"
-        "                        dst = os.path.join(stage_root, e['subdir'])\n"
+        "                        dst = os.path.join(cache_root, e['subdir'])\n"
         "                        os.makedirs(dst, exist_ok=True)\n"
         "                        for fn in files:\n"
         "                            if fn.endswith('.bphys'):\n"
         "                                shutil.copy2(os.path.join(root, fn), os.path.join(dst, fn))\n"
-        "    manifest_path = os.path.join(stage_root, 'aidar_fluid_cache.json')\n"
+        "    domains_meta = []\n"
+        "    for rec in domain_records:\n"
+        "        vdb_count = 0\n"
+        "        bobj_gz_count = 0\n"
+        "        for _r, _, _files in os.walk(rec['sub_cache']):\n"
+        "            for _fn in _files:\n"
+        "                _low = _fn.lower()\n"
+        "                if _low.endswith('.vdb'):\n"
+        "                    vdb_count += 1\n"
+        "                elif _low.endswith('.bobj.gz'):\n"
+        "                    bobj_gz_count += 1\n"
+        "        domains_meta.append({\n"
+        "            'name': rec['name'],\n"
+        "            'modifier_name': rec['modifier_name'],\n"
+        "            'domain_type': rec['domain_type'],\n"
+        "            'resolution': rec['resolution'],\n"
+        "            'subdir': rec['subdir'],\n"
+        "            'max_liquid_verts': rec['max_liquid_verts'],\n"
+        "            'vdb_count': vdb_count,\n"
+        "            'bobj_gz_count': bobj_gz_count,\n"
+        "        })\n"
+        "    bake_meta = {\n"
+        "        'frame_start': start_frame,\n"
+        "        'frame_end': end_frame,\n"
+        "        'cache_type': 'REPLAY',\n"
+        "        'cache_data_format': cache_fmt,\n"
+        "        'cache_mesh_format': 'BOBJECT',\n"
+        "        'domains': domains_meta,\n"
+        "    }\n"
+        "    manifest_path = os.path.join(cache_root, 'aidar_fluid_cache.json')\n"
         "    with open(manifest_path, 'w', encoding='utf-8') as mf:\n"
         "        json.dump(manifest, mf)\n"
         "    os.makedirs('outputs', exist_ok=True)\n"
-        "    bundle_path = os.path.abspath(os.path.join('outputs', 'fluid_cache_bundle.tar'))\n"
-        "    with tarfile.open(bundle_path, 'w') as tf:\n"
-        "        for root, _, files in os.walk(stage_root):\n"
+        "    bake_meta_path = os.path.abspath(os.path.join('outputs', 'bake_meta.json'))\n"
+        "    with open(bake_meta_path, 'w', encoding='utf-8') as bmf:\n"
+        "        json.dump(bake_meta, bmf, indent=2)\n"
+        "    zip_path = os.path.abspath(os.path.join('outputs', 'fluid_vdb_cache.zip'))\n"
+        "    with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:\n"
+        "        for root, _, files in os.walk(cache_root):\n"
         "            for fn in sorted(files):\n"
         "                full = os.path.join(root, fn)\n"
-        "                arcname = os.path.relpath(full, stage_root)\n"
-        "                tf.add(full, arcname=arcname)\n"
+        "                arcname = os.path.relpath(full, cache_root).replace('\\\\', '/')\n"
+        "                zf.write(full, arcname=arcname)\n"
         "finally:\n"
-        "    shutil.rmtree(stage_root, ignore_errors=True)\n"
+        "    shutil.rmtree(cache_root, ignore_errors=True)\n"
     )
 
 
@@ -448,6 +543,7 @@ def build_phase1_bake_workload_spec(
     frame_end: Optional[int] = None,
     requires_gpu: bool = False,
     timeout_seconds: float = 14400.0,
+    load_user_addons: bool = False,
 ) -> WorkloadSpec:
     """Create the Phase 1 fluid/physics bake WorkloadSpec targeting the highest-RAM+throughput worker."""
     chosen = select_bake_worker(workers, requires_gpu=requires_gpu)
@@ -461,6 +557,10 @@ def build_phase1_bake_workload_spec(
 
     min_ram = max(1, int(chosen.ram_available_bytes * 0.5))
     wid = workload_id or f"{job_id}-phase1-fluid-bake"
+    args: List[str] = []
+    if not load_user_addons:
+        args.append("--factory-startup")
+    args.extend(["-b", f"inputs/{scene_hash}", "--python-expr", script])
 
     return WorkloadSpec(
         workload_id=wid,
@@ -479,26 +579,27 @@ def build_phase1_bake_workload_spec(
             "frame_start": int(f_start),
             "frame_end": int(f_end),
             "cache_format": "OPENVDB",
+            "load_user_addons": bool(load_user_addons),
             "expected_output_count": 1,
             "bake_target_worker_id": chosen.worker_id,
         },
         execution_spec=ExecutionSpec(
             executable="blender",
-            args=["-b", f"inputs/{scene_hash}", "--python-expr", script],
+            args=args,
             timeout_seconds=timeout_seconds,
         ),
     )
 
 
 def build_fluid_cache_override_script(fluid_cache_hash: Optional[str] = None) -> str:
-    """Generate a Blender Python snippet that mounts/extracts staged CAS fluid cache read-only."""
+    """Generate a Blender Python snippet extracting staged zip/tar fluid caches and re-linking REPLAY domains."""
     hash_literal = "None" if fluid_cache_hash is None else repr(str(fluid_cache_hash))
 
     return (
-        "import json, os, stat, tarfile, bpy\n"
+        "import json, os, re, stat, tarfile, zipfile, bpy\n"
         f"explicit_hash = {hash_literal} or os.environ.get('AIDAR_FLUID_CACHE_HASH')\n"
         "inputs_dir = os.path.abspath('inputs')\n"
-        "staged_root = os.path.abspath('fluid_cache_staged')\n"
+        "cache_root = os.path.abspath('fluid_cache_staged')\n"
         "resolved_root = None\n"
         "def _find_bundle_candidates():\n"
         "    cands = []\n"
@@ -516,31 +617,45 @@ def build_fluid_cache_override_script(fluid_cache_hash: Optional[str] = None) ->
         "    return cands\n"
         "for cand in _find_bundle_candidates():\n"
         "    if os.path.isdir(cand):\n"
-        "        if os.path.exists(os.path.join(cand, 'aidar_fluid_cache.json')) or any(f.endswith('.vdb') for _, _, fs in os.walk(cand) for f in fs):\n"
+        "        if os.path.exists(os.path.join(cand, 'aidar_fluid_cache.json')) or any(f.endswith(('.vdb', '.bobj.gz')) for _, _, fs in os.walk(cand) for f in fs):\n"
         "            resolved_root = cand\n"
         "            break\n"
+        "    elif os.path.isfile(cand) and zipfile.is_zipfile(cand):\n"
+        "        with zipfile.ZipFile(cand, 'r') as zf:\n"
+        "            safe_infos = []\n"
+        "            for info in zf.infolist():\n"
+        "                target = os.path.abspath(os.path.join(cache_root, info.filename))\n"
+        "                if target.startswith(cache_root + os.sep) or target == cache_root:\n"
+        "                    safe_infos.append(info)\n"
+        "            safe_names = [i.filename for i in safe_infos]\n"
+        "            if any(n in ('aidar_fluid_cache.json', './aidar_fluid_cache.json') or n.endswith(('.vdb', '.bobj.gz', '.bphys')) for n in safe_names):\n"
+        "                os.makedirs(cache_root, exist_ok=True)\n"
+        "                for info in safe_infos:\n"
+        "                    zf.extract(info, cache_root)\n"
+        "                resolved_root = cache_root\n"
+        "                break\n"
         "    elif os.path.isfile(cand) and tarfile.is_tarfile(cand):\n"
         "        with tarfile.open(cand, 'r:*') as tf:\n"
         "            safe_members = []\n"
         "            for member in tf.getmembers():\n"
         "                if not (member.isreg() or member.isdir()):\n"
         "                    continue\n"
-        "                target = os.path.abspath(os.path.join(staged_root, member.name))\n"
-        "                if target.startswith(staged_root + os.sep) or target == staged_root:\n"
+        "                target = os.path.abspath(os.path.join(cache_root, member.name))\n"
+        "                if target.startswith(cache_root + os.sep) or target == cache_root:\n"
         "                    safe_members.append(member)\n"
         "            safe_names = [m.name for m in safe_members]\n"
-        "            if any(n in ('aidar_fluid_cache.json', './aidar_fluid_cache.json') or n.endswith(('.vdb', '.bphys')) for n in safe_names):\n"
-        "                os.makedirs(staged_root, exist_ok=True)\n"
+        "            if any(n in ('aidar_fluid_cache.json', './aidar_fluid_cache.json') or n.endswith(('.vdb', '.bobj.gz', '.bphys')) for n in safe_names):\n"
+        "                os.makedirs(cache_root, exist_ok=True)\n"
         "                for member in safe_members:\n"
         "                    if hasattr(tarfile, 'data_filter'):\n"
-        "                        tf.extract(member, staged_root, filter='data')\n"
+        "                        tf.extract(member, cache_root, filter='data')\n"
         "                    else:\n"
-        "                        tf.extract(member, staged_root)\n"
+        "                        tf.extract(member, cache_root)\n"
         "                if os.name != 'nt':\n"
-        "                    for r, _, fs in os.walk(staged_root):\n"
+        "                    for r, _, fs in os.walk(cache_root):\n"
         "                        for f in fs:\n"
         "                            os.chmod(os.path.join(r, f), stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)\n"
-        "                resolved_root = staged_root\n"
+        "                resolved_root = cache_root\n"
         "                break\n"
         "if resolved_root is not None:\n"
         "    manifest_file = os.path.join(resolved_root, 'aidar_fluid_cache.json')\n"
@@ -550,16 +665,30 @@ def build_fluid_cache_override_script(fluid_cache_hash: Optional[str] = None) ->
         "            manifest = json.load(mf)\n"
         "    by_key = {(e.get('object_name'), e.get('modifier_name')): e for e in manifest.get('entries', [])}\n"
         "    scene = bpy.context.scene\n"
+        "    if hasattr(scene, 'cycles') and hasattr(scene.cycles, 'transmission_bounces'):\n"
+        "        scene.cycles.transmission_bounces = max(8, int(getattr(scene.cycles, 'transmission_bounces', 8)))\n"
         "    for obj in scene.objects:\n"
         "        for mod in getattr(obj, 'modifiers', []):\n"
         "            mtype = str(getattr(mod, 'type', '')).upper()\n"
         "            entry = by_key.get((obj.name, mod.name))\n"
+        "            safe_domain_name = re.sub(r'[^A-Za-z0-9._-]+', '_', str(obj.name or 'domain')).strip('._') or 'domain'\n"
         "            subdir = entry.get('subdir') if entry else None\n"
-        "            target_dir = os.path.join(resolved_root, subdir) if subdir else resolved_root\n"
+        "            if subdir:\n"
+        "                target_dir = os.path.join(resolved_root, subdir)\n"
+        "            elif os.path.isdir(os.path.join(resolved_root, safe_domain_name)):\n"
+        "                target_dir = os.path.join(resolved_root, safe_domain_name)\n"
+        "            else:\n"
+        "                target_dir = resolved_root\n"
         "            if mtype == 'FLUID' and str(getattr(mod, 'fluid_type', '')).upper() == 'DOMAIN':\n"
         "                ds = mod.domain_settings\n"
-        "                ds.cache_type = 'ALL'\n"
+        "                ds.cache_type = 'REPLAY'\n"
         "                ds.cache_data_format = str((entry or {}).get('cache_data_format') or 'OPENVDB')\n"
+        "                try:\n"
+        "                    ds.cache_mesh_format = 'BOBJECT'\n"
+        "                except Exception:\n"
+        "                    pass\n"
+        "                if hasattr(ds, 'use_mesh'):\n"
+        "                    ds.use_mesh = True\n"
         "                ds.cache_directory = target_dir\n"
         "            elif mtype in ('CLOTH', 'SOFT_BODY') and hasattr(mod, 'point_cache') and mod.point_cache is not None:\n"
         "                pc = mod.point_cache\n"
@@ -598,3 +727,110 @@ def attach_fluid_cache_to_render_spec(
         updated.execution_spec.args = args
 
     return updated
+
+
+def _extract_frame_sort_key(filename: str) -> Tuple[int, str]:
+    matches = re.findall(r"(\d+)", Path(filename).stem)
+    if matches:
+        return (int(matches[-1]), filename)
+    return (0, filename)
+
+
+def _try_parse_frame_manifest(path: Path) -> Optional[Dict[str, str]]:
+    """Return {sha256_hex: target_filename} if `path` is a frame_manifest.json (even without .json suffix)."""
+    if not path.is_file():
+        return None
+    try:
+        if path.stat().st_size > 16 * 1024 * 1024:
+            return None
+        with path.open("rb") as f:
+            head = f.read(64)
+        stripped = head.lstrip()
+        if not stripped.startswith(b"{"):
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not data:
+        return None
+    parsed: Dict[str, str] = {}
+    for k, v in data.items():
+        if (
+            isinstance(k, str)
+            and isinstance(v, str)
+            and len(k) == 64
+            and all(c in "0123456789abcdefABCDEF" for c in k)
+        ):
+            parsed[k.lower()] = Path(v).name
+    if len(parsed) == len(data) and parsed:
+        return parsed
+    return None
+
+
+def restore_chronological_frame_names(
+    pulled_files: Union[Sequence[Union[str, os.PathLike[str]]], Mapping[str, Union[str, os.PathLike[str]]]],
+    dest_dir: Union[str, os.PathLike[str]],
+) -> List[Path]:
+    """Restore shuffled CAS output files into chronological frame filenames via frame_manifest.json."""
+    dest = Path(dest_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+
+    candidates: List[Tuple[Optional[str], Path]] = []
+    if isinstance(pulled_files, Mapping):
+        for hash_key, p in pulled_files.items():
+            candidates.append((str(hash_key).lower(), Path(p)))
+    else:
+        for p in pulled_files:
+            candidates.append((None, Path(p)))
+
+    manifest_map: Dict[str, str] = {}
+    data_files: List[Tuple[Optional[str], Path]] = []
+    for key_hint, p in candidates:
+        if not p.exists() or not p.is_file():
+            continue
+        if p.name == "frame_manifest.json":
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k, v in raw.items():
+                        if isinstance(k, str) and isinstance(v, str):
+                            manifest_map[k.lower()] = Path(v).name
+                    continue
+            except Exception:
+                pass
+        parsed = _try_parse_frame_manifest(p)
+        if parsed is not None:
+            manifest_map.update(parsed)
+            continue
+        data_files.append((key_hint, p))
+
+    fallback_manifest = dest / "frame_manifest.json"
+    if fallback_manifest.exists():
+        parsed = _try_parse_frame_manifest(fallback_manifest)
+        if parsed:
+            manifest_map.update(parsed)
+
+    restored: List[Tuple[Tuple[int, str], Path]] = []
+    seen_targets: Set[str] = set()
+    for key_hint, src_path in data_files:
+        sha_hex = hashlib.sha256(src_path.read_bytes()).hexdigest().lower()
+        target_name = manifest_map.get(sha_hex)
+        if not target_name and key_hint:
+            target_name = manifest_map.get(key_hint)
+        if not target_name:
+            target_name = src_path.name
+        if target_name in seen_targets:
+            stem = Path(target_name).stem
+            suffix = Path(target_name).suffix
+            idx = 2
+            while f"{stem}_{idx}{suffix}" in seen_targets:
+                idx += 1
+            target_name = f"{stem}_{idx}{suffix}"
+        seen_targets.add(target_name)
+        target_path = dest / target_name
+        if src_path.resolve() != target_path.resolve():
+            shutil.copy2(src_path, target_path)
+        restored.append((_extract_frame_sort_key(target_name), target_path))
+
+    restored.sort(key=lambda item: item[0])
+    return [p for _, p in restored]

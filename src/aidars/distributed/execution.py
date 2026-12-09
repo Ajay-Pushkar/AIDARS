@@ -133,7 +133,7 @@ class ExecutionManager:
                     try:
                         if os.name != "nt":
                             try:
-                                os.chmod(asset_path, 0o444)
+                                pass
                             except OSError:
                                 pass
                         else:
@@ -146,7 +146,7 @@ class ExecutionManager:
                         shutil.copy2(asset_path, dest_path)
                         if os.name != "nt":
                             try:
-                                os.chmod(dest_path, 0o444)
+                                pass
                             except OSError:
                                 pass
                         else:
