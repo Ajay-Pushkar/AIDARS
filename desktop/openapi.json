@@ -1,0 +1,1904 @@
+{
+  "components": {
+    "schemas": {
+      "ActionableError": {
+        "description": "Structured error envelope presented directly to desktop UI users.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ErrorAction"
+          },
+          "code": {
+            "enum": [
+              "BLENDER_NOT_FOUND",
+              "FFMPEG_NOT_FOUND",
+              "NO_WORKERS_ONLINE",
+              "INSUFFICIENT_RAM",
+              "INVALID_INPUT_FILE",
+              "JOB_NOT_FOUND",
+              "PAIRING_CODE_INVALID",
+              "PAIRING_CODE_EXPIRED",
+              "WORKER_DISCONNECTED",
+              "UNAUTHORIZED_SESSION",
+              "INTERNAL_ENGINE_ERROR"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "recoverable": {
+            "default": true,
+            "title": "Recoverable",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "title",
+          "message",
+          "action"
+        ],
+        "title": "ActionableError",
+        "type": "object"
+      },
+      "BootstrapResponse": {
+        "properties": {
+          "active_jobs": {
+            "items": {
+              "$ref": "#/components/schemas/JobSummary"
+            },
+            "title": "Active Jobs",
+            "type": "array"
+          },
+          "app_version": {
+            "title": "App Version",
+            "type": "string"
+          },
+          "coordinator_id": {
+            "title": "Coordinator Id",
+            "type": "string"
+          },
+          "host_hardware": {
+            "$ref": "#/components/schemas/HostHardwareSummary"
+          },
+          "latest_event_seq": {
+            "title": "Latest Event Seq",
+            "type": "integer"
+          },
+          "tools": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DetectedToolInfo"
+            },
+            "title": "Tools",
+            "type": "object"
+          },
+          "ui_mode": {
+            "enum": [
+              "desktop",
+              "dev"
+            ],
+            "title": "Ui Mode",
+            "type": "string"
+          },
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerNodeSummary"
+            },
+            "title": "Workers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "app_version",
+          "ui_mode",
+          "coordinator_id",
+          "host_hardware",
+          "tools",
+          "workers",
+          "active_jobs",
+          "latest_event_seq"
+        ],
+        "title": "BootstrapResponse",
+        "type": "object"
+      },
+      "DetectedToolInfo": {
+        "description": "Auto-detected or user-configured external binary status.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "executable_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executable Path"
+          },
+          "source": {
+            "default": "missing",
+            "enum": [
+              "user_override",
+              "env",
+              "path",
+              "system_scan",
+              "missing"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "tool": {
+            "enum": [
+              "blender",
+              "ffmpeg"
+            ],
+            "title": "Tool",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "tool",
+          "available"
+        ],
+        "title": "DetectedToolInfo",
+        "type": "object"
+      },
+      "ErrorAction": {
+        "description": "UI remediation action attached to an ActionableError.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "type": {
+            "enum": [
+              "PICK_EXECUTABLE",
+              "OPEN_ADD_DEVICE",
+              "ADJUST_SETTINGS",
+              "PICK_FILE",
+              "RETRY_PAIRING",
+              "VIEW_CLUSTER",
+              "RESTART_APP",
+              "EXPORT_DIAGNOSTICS",
+              "NONE"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "label"
+        ],
+        "title": "ErrorAction",
+        "type": "object"
+      },
+      "FieldSchema": {
+        "description": "Metadata describing one input field for auto-generated React forms.",
+        "properties": {
+          "accept": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accept"
+          },
+          "advanced": {
+            "default": false,
+            "title": "Advanced",
+            "type": "boolean"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default"
+          },
+          "help_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help Text"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SelectOption"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
+          "required": {
+            "default": true,
+            "title": "Required",
+            "type": "boolean"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "type": {
+            "enum": [
+              "file",
+              "directory",
+              "select",
+              "number",
+              "boolean",
+              "string"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "type"
+        ],
+        "title": "FieldSchema",
+        "type": "object"
+      },
+      "HostHardwareSummary": {
+        "description": "Real OS hardware telemetry for the local desktop host machine.",
+        "properties": {
+          "cpu_cores_logical": {
+            "title": "Cpu Cores Logical",
+            "type": "integer"
+          },
+          "cpu_cores_physical": {
+            "title": "Cpu Cores Physical",
+            "type": "integer"
+          },
+          "cpu_freq_mhz": {
+            "title": "Cpu Freq Mhz",
+            "type": "number"
+          },
+          "cpu_utilization_percent": {
+            "title": "Cpu Utilization Percent",
+            "type": "number"
+          },
+          "disk_free_bytes": {
+            "title": "Disk Free Bytes",
+            "type": "integer"
+          },
+          "disk_total_bytes": {
+            "title": "Disk Total Bytes",
+            "type": "integer"
+          },
+          "gpu_available": {
+            "title": "Gpu Available",
+            "type": "boolean"
+          },
+          "gpu_device_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Device Name"
+          },
+          "hostname": {
+            "title": "Hostname",
+            "type": "string"
+          },
+          "os_name": {
+            "title": "Os Name",
+            "type": "string"
+          },
+          "os_release": {
+            "title": "Os Release",
+            "type": "string"
+          },
+          "ram_available_bytes": {
+            "title": "Ram Available Bytes",
+            "type": "integer"
+          },
+          "ram_total_bytes": {
+            "title": "Ram Total Bytes",
+            "type": "integer"
+          },
+          "vram_available_bytes": {
+            "default": 0,
+            "title": "Vram Available Bytes",
+            "type": "integer"
+          },
+          "vram_total_bytes": {
+            "default": 0,
+            "title": "Vram Total Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hostname",
+          "os_name",
+          "os_release",
+          "cpu_cores_logical",
+          "cpu_cores_physical",
+          "cpu_freq_mhz",
+          "cpu_utilization_percent",
+          "ram_total_bytes",
+          "ram_available_bytes",
+          "disk_total_bytes",
+          "disk_free_bytes",
+          "gpu_available"
+        ],
+        "title": "HostHardwareSummary",
+        "type": "object"
+      },
+      "JobSummary": {
+        "properties": {
+          "completed_chunks": {
+            "title": "Completed Chunks",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "failed_chunks": {
+            "title": "Failed Chunks",
+            "type": "integer"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "running_chunks": {
+            "title": "Running Chunks",
+            "type": "integer"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "total_chunks": {
+            "title": "Total Chunks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job_id",
+          "state",
+          "total_chunks",
+          "completed_chunks",
+          "failed_chunks",
+          "running_chunks",
+          "created_at"
+        ],
+        "title": "JobSummary",
+        "type": "object"
+      },
+      "PairingRedeemResult": {
+        "description": "Scoped join payload returned when a worker redeems a valid 6-digit pairing code.",
+        "properties": {
+          "coordinator_url": {
+            "title": "Coordinator Url",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "number"
+          },
+          "handshake_nonce": {
+            "title": "Handshake Nonce",
+            "type": "string"
+          },
+          "host_endpoints": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Host Endpoints",
+            "type": "array"
+          },
+          "paired": {
+            "default": true,
+            "title": "Paired",
+            "type": "boolean"
+          },
+          "transport_mode": {
+            "enum": [
+              "lan",
+              "mesh"
+            ],
+            "title": "Transport Mode",
+            "type": "string"
+          },
+          "worker_info": {
+            "additionalProperties": true,
+            "title": "Worker Info",
+            "type": "object"
+          },
+          "worker_join_credential": {
+            "title": "Worker Join Credential",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transport_mode",
+          "coordinator_url",
+          "host_endpoints",
+          "handshake_nonce",
+          "worker_join_credential",
+          "expires_at"
+        ],
+        "title": "PairingRedeemResult",
+        "type": "object"
+      },
+      "PairingSession": {
+        "description": "State record for a single-use 6-digit pairing invitation.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "number"
+          },
+          "handshake_nonce": {
+            "title": "Handshake Nonce",
+            "type": "string"
+          },
+          "host_endpoints": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Host Endpoints",
+            "type": "array"
+          },
+          "transport_mode": {
+            "default": "lan",
+            "enum": [
+              "lan",
+              "mesh"
+            ],
+            "title": "Transport Mode",
+            "type": "string"
+          },
+          "used": {
+            "default": false,
+            "title": "Used",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "created_at",
+          "expires_at",
+          "handshake_nonce"
+        ],
+        "title": "PairingSession",
+        "type": "object"
+      },
+      "SelectOption": {
+        "description": "Enumerated option entry for a `select` FieldSchema.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "SelectOption",
+        "type": "object"
+      },
+      "ToolSettingUpdateRequest": {
+        "properties": {
+          "executable_path": {
+            "title": "Executable Path",
+            "type": "string"
+          },
+          "tool": {
+            "enum": [
+              "blender",
+              "ffmpeg"
+            ],
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool",
+          "executable_path"
+        ],
+        "title": "ToolSettingUpdateRequest",
+        "type": "object"
+      },
+      "UIArtifactItem": {
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "local_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Path"
+          },
+          "mime_type": {
+            "title": "Mime Type",
+            "type": "string"
+          },
+          "preview_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Url"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "filename",
+          "size_bytes",
+          "mime_type",
+          "sha256"
+        ],
+        "title": "UIArtifactItem",
+        "type": "object"
+      },
+      "UIJobArtifactsResponse": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/UIArtifactItem"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "UIJobArtifactsResponse",
+        "type": "object"
+      },
+      "UIJobCancelResponse": {
+        "properties": {
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "boolean"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "cancelled"
+        ],
+        "title": "UIJobCancelResponse",
+        "type": "object"
+      },
+      "UIJobSubmitRequest": {
+        "properties": {
+          "inputs": {
+            "additionalProperties": true,
+            "title": "Inputs",
+            "type": "object"
+          },
+          "workload_type": {
+            "description": "WorkloadSchema id from /api/v1/ui/workloads/catalog",
+            "title": "Workload Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload_type"
+        ],
+        "title": "UIJobSubmitRequest",
+        "type": "object"
+      },
+      "UIJobSubmitResponse": {
+        "properties": {
+          "chunk_count": {
+            "default": 1,
+            "title": "Chunk Count",
+            "type": "integer"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "workload_id": {
+            "title": "Workload Id",
+            "type": "string"
+          },
+          "workload_type": {
+            "title": "Workload Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "workload_id",
+          "workload_type"
+        ],
+        "title": "UIJobSubmitResponse",
+        "type": "object"
+      },
+      "UIPairRequest": {
+        "properties": {
+          "action": {
+            "enum": [
+              "create_code",
+              "join_code"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "host_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host Url"
+          },
+          "mesh_endpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mesh Endpoint"
+          },
+          "transport_mode": {
+            "default": "lan",
+            "enum": [
+              "lan",
+              "mesh"
+            ],
+            "title": "Transport Mode",
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "default": 300,
+            "maximum": 3600.0,
+            "minimum": 10.0,
+            "title": "Ttl Seconds",
+            "type": "integer"
+          },
+          "worker_info": {
+            "additionalProperties": true,
+            "title": "Worker Info",
+            "type": "object"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "UIPairRequest",
+        "type": "object"
+      },
+      "UIPairResponse": {
+        "properties": {
+          "action": {
+            "enum": [
+              "create_code",
+              "join_code"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "redeemed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairingRedeemResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairingSession"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "UIPairResponse",
+        "type": "object"
+      },
+      "UIShutdownResponse": {
+        "properties": {
+          "message": {
+            "default": "AIDAR UI sidecar shutdown initiated.",
+            "title": "Message",
+            "type": "string"
+          },
+          "shutting_down": {
+            "default": true,
+            "title": "Shutting Down",
+            "type": "boolean"
+          }
+        },
+        "title": "UIShutdownResponse",
+        "type": "object"
+      },
+      "WorkerNodeSummary": {
+        "properties": {
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "cpu_cores_logical": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Cores Logical"
+          },
+          "endpoint_url": {
+            "title": "Endpoint Url",
+            "type": "string"
+          },
+          "gpu_available": {
+            "default": false,
+            "title": "Gpu Available",
+            "type": "boolean"
+          },
+          "gpu_device_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Device Name"
+          },
+          "hostname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hostname"
+          },
+          "ip_address": {
+            "title": "Ip Address",
+            "type": "string"
+          },
+          "ram_available_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Available Bytes"
+          },
+          "ram_total_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Total Bytes"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "worker_id": {
+            "title": "Worker Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id",
+          "ip_address",
+          "endpoint_url",
+          "status"
+        ],
+        "title": "WorkerNodeSummary",
+        "type": "object"
+      },
+      "WorkloadSchema": {
+        "description": "Typed descriptor of an AIDAR distributed workload.",
+        "properties": {
+          "category": {
+            "enum": [
+              "3D & VFX",
+              "AI & ML",
+              "Video",
+              "General"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldSchema"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "output_preview_type": {
+            "enum": [
+              "image",
+              "video",
+              "metrics",
+              "files"
+            ],
+            "title": "Output Preview Type",
+            "type": "string"
+          },
+          "requires_tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requires Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "description",
+          "category",
+          "output_preview_type"
+        ],
+        "title": "WorkloadSchema",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Localhost-only Desktop Sidecar API for AIDAR distributed compute orchestration.",
+    "title": "AIDAR Local UI API",
+    "version": "0.5.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/ui/bootstrap": {
+      "get": {
+        "operationId": "ui_bootstrap_api_v1_ui_bootstrap_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BootstrapResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Fetch UI bootstrap hardware, tools, cluster, and job state",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/jobs": {
+      "post": {
+        "operationId": "ui_submit_job_api_v1_ui_jobs_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UIJobSubmitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UIJobSubmitResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Validate inputs and dispatch a distributed AIDAR job",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/jobs/{job_id}/artifacts": {
+      "get": {
+        "operationId": "ui_job_artifacts_api_v1_ui_jobs__job_id__artifacts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UIJobArtifactsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "List job output artifacts with chronological animation ordering",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "ui_cancel_job_api_v1_ui_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UIJobCancelResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Cancel an active or queued AIDAR job",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/nodes/pair": {
+      "post": {
+        "operationId": "ui_pair_node_api_v1_ui_nodes_pair_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UIPairRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UIPairResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Create or redeem a 6-digit device pairing code",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/settings/tools": {
+      "post": {
+        "operationId": "ui_set_tool_path_api_v1_ui_settings_tools_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolSettingUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectedToolInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Validate and save an external tool executable path",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/shutdown": {
+      "post": {
+        "operationId": "ui_shutdown_api_v1_ui_shutdown_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UIShutdownResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Gracefully terminate background tasks and shut down UI sidecar",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/workloads/catalog": {
+      "get": {
+        "operationId": "ui_workloads_catalog_api_v1_ui_workloads_catalog_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkloadSchema"
+                  },
+                  "title": "Response Ui Workloads Catalog Api V1 Ui Workloads Catalog Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "List dynamic workload form schemas",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    }
+  }
+}
