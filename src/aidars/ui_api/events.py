@@ -18,6 +18,8 @@ UIEventType = Literal[
     "job.failed",
     "error.actionable",
     "pairing.updated",
+    "transfer.progress",
+    "guardrails.updated",
 ]
 
 

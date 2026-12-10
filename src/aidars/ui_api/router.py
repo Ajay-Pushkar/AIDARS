@@ -29,8 +29,14 @@ from aidars.distributed.auth import BOOTSTRAP_SECRET_ENV_VAR, _hash_token
 from aidars.distributed.cas_adapter import LocalCASAdapter
 from aidars.distributed.coordinator import CoordinatorService
 from aidars.distributed.job_registry import JobState
-from aidars.distributed.models import WorkloadSpec
+from aidars.distributed.models import WorkloadSpec, validate_sha256_hex
 from aidars.distributed.worker import DistributedWorker
+from aidars.storage.wan_transfer import (
+    CompressionCodec,
+    TransferProgressSnapshot,
+    WANTransferError,
+    WANTransferSession,
+)
 from aidars.ui_api.catalog import WorkloadCatalog, WorkloadSchema
 from aidars.ui_api.detector import (
     DetectedToolInfo,
@@ -43,6 +49,7 @@ from aidars.ui_api.errors import (
     ActionableError,
     blender_not_found_error,
     ffmpeg_not_found_error,
+    host_unreachable_error,
     insufficient_ram_error,
     invalid_input_file_error,
     job_not_found_error,
@@ -51,6 +58,11 @@ from aidars.ui_api.errors import (
     unauthorized_session_error,
 )
 from aidars.ui_api.events import UIEvent, UIEventBus
+from aidars.ui_api.guardrails import (
+    GuardrailsManager,
+    GuardrailsStateResponse,
+    WorkerGuardrails,
+)
 from aidars.ui_api.pairing import PairingManager, PairingRedeemResult, PairingSession, TransportMode
 
 logger = logging.getLogger(__name__)
@@ -106,6 +118,35 @@ class BootstrapResponse(BaseModel):
     workers: List[WorkerNodeSummary]
     active_jobs: List[JobSummary]
     latest_event_seq: int
+    guardrails: WorkerGuardrails = Field(default_factory=WorkerGuardrails)
+    worker_accepting_jobs: bool = True
+    worker_status_reason: str = "ready"
+
+
+class WANMissingChunksResponse(BaseModel):
+    blob_sha256: str
+    total_chunks: int
+    missing_chunks: List[int] = Field(default_factory=list)
+    already_cached: bool = False
+
+
+class WANChunkUploadResponse(BaseModel):
+    blob_sha256: str
+    chunk_index: int
+    chunk_sha256: str
+    raw_size: int
+    compressed_size: int
+
+
+class WANFinalizeRequest(BaseModel):
+    total_chunks: int = Field(..., ge=1)
+    total_raw_size: Optional[int] = Field(default=None, ge=0)
+    compression: CompressionCodec = "zstd"
+
+
+class WANFinalizeResponse(BaseModel):
+    blob_sha256: str
+    committed: bool = True
 
 
 class UIJobSubmitRequest(BaseModel):
@@ -201,6 +242,14 @@ class UIServiceState:
         self.detector = detector or ToolDetector()
         self.catalog = catalog or WorkloadCatalog()
         self.event_bus = event_bus or UIEventBus(buffer_size=100)
+        self.guardrails = GuardrailsManager(
+            config_store=self.detector.config_store,
+            event_bus=self.event_bus,
+        )
+        self.wan_transfers = WANTransferSession(
+            cas_dir=self.cas.cas_dir,
+            cas_adapter=self.cas,
+        )
         bootstrap_secret = os.environ.get(BOOTSTRAP_SECRET_ENV_VAR, "").strip() or None
         self.pairing = pairing or PairingManager(
             event_bus=self.event_bus,
@@ -605,6 +654,7 @@ def create_ui_router(state: UIServiceState) -> APIRouter:
 
     @router.get("/bootstrap", response_model=BootstrapResponse, summary="Fetch UI bootstrap hardware, tools, cluster, and job state")
     async def ui_bootstrap() -> BootstrapResponse:
+        guard_status = state.guardrails.get_status()
         return BootstrapResponse(
             app_version=APP_VERSION,
             ui_mode=state.ui_mode,
@@ -614,6 +664,9 @@ def create_ui_router(state: UIServiceState) -> APIRouter:
             workers=_build_worker_summaries(state.coordinator),
             active_jobs=_build_job_summaries(state.coordinator),
             latest_event_seq=state.event_bus.latest_seq,
+            guardrails=guard_status.guardrails,
+            worker_accepting_jobs=guard_status.worker_accepting_jobs,
+            worker_status_reason=guard_status.worker_status_reason,
         )
 
     @router.get("/workloads/catalog", response_model=List[WorkloadSchema], summary="List dynamic workload form schemas")
@@ -837,15 +890,18 @@ def create_ui_router(state: UIServiceState) -> APIRouter:
 
         if req.host_url:
             target = req.host_url.rstrip("/")
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    f"{target}/api/v1/ui/nodes/pair",
-                    json={
-                        "action": "join_code",
-                        "code": req.code,
-                        "worker_info": req.worker_info,
-                    },
-                )
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.post(
+                        f"{target}/api/v1/ui/nodes/pair",
+                        json={
+                            "action": "join_code",
+                            "code": req.code,
+                            "worker_info": req.worker_info,
+                        },
+                    )
+            except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError):
+                raise host_unreachable_error(target)
             if resp.status_code >= 400:
                 try:
                     err_body = resp.json()
@@ -865,6 +921,101 @@ def create_ui_router(state: UIServiceState) -> APIRouter:
     @router.post("/settings/tools", response_model=DetectedToolInfo, summary="Validate and save an external tool executable path")
     async def ui_set_tool_path(req: ToolSettingUpdateRequest) -> DetectedToolInfo:
         return state.detector.set_tool_path(req.tool, req.executable_path)
+
+    @router.get("/settings/guardrails", response_model=GuardrailsStateResponse, summary="Read worker resource guardrails and live acceptance status")
+    async def ui_get_guardrails() -> GuardrailsStateResponse:
+        return state.guardrails.get_status()
+
+    @router.post("/settings/guardrails", response_model=GuardrailsStateResponse, summary="Persist worker resource guardrails and broadcast updates")
+    async def ui_set_guardrails(req: WorkerGuardrails) -> GuardrailsStateResponse:
+        return state.guardrails.update_guardrails(req)
+
+    @router.get("/cas/wan/{blob_sha256}/missing", response_model=WANMissingChunksResponse, summary="Query missing WAN CAS chunks for resumable upload")
+    async def ui_wan_missing_chunks(
+        blob_sha256: str,
+        total_chunks: int = Query(..., ge=1),
+    ) -> WANMissingChunksResponse:
+        try:
+            norm = validate_sha256_hex(blob_sha256)
+        except ValueError as exc:
+            raise invalid_input_file_error(f"Invalid blob SHA-256: {exc}", field="blob_sha256")
+        already_cached = state.cas.has_asset(norm)
+        missing = [] if already_cached else state.wan_transfers.missing_chunks(norm, total_chunks)
+        return WANMissingChunksResponse(
+            blob_sha256=norm,
+            total_chunks=total_chunks,
+            missing_chunks=missing,
+            already_cached=already_cached,
+        )
+
+    @router.post("/cas/wan/{blob_sha256}/chunks/{chunk_index}", response_model=WANChunkUploadResponse, summary="Upload a compressed, verified WAN CAS chunk")
+    async def ui_wan_upload_chunk(
+        blob_sha256: str,
+        chunk_index: int,
+        request: Request,
+        x_chunk_sha256: str = Header(..., alias="X-Chunk-Sha256"),
+        x_compression: CompressionCodec = Header(default="zstd", alias="X-Compression"),
+        x_raw_size: Optional[int] = Header(default=None, alias="X-Raw-Size"),
+        x_total_chunks: Optional[int] = Header(default=None, alias="X-Total-Chunks"),
+        x_total_bytes: Optional[int] = Header(default=None, alias="X-Total-Bytes"),
+    ) -> WANChunkUploadResponse:
+        payload = await request.body()
+        try:
+            meta = state.wan_transfers.accept_chunk(
+                blob_sha256=blob_sha256,
+                chunk_index=chunk_index,
+                payload=payload,
+                expected_chunk_sha256=x_chunk_sha256,
+                compression=x_compression,
+                expected_raw_size=x_raw_size,
+            )
+        except (WANTransferError, ValueError) as exc:
+            raise invalid_input_file_error(str(exc), field="chunk")
+
+        if x_total_chunks is not None and x_total_bytes is not None:
+            norm_blob = validate_sha256_hex(blob_sha256)
+            missing_now = state.wan_transfers.missing_chunks(norm_blob, max(1, x_total_chunks))
+            completed = max(0, x_total_chunks - len(missing_now))
+            stage_meta = state.wan_transfers._load_staged_meta(
+                state.wan_transfers._blob_stage_dir(norm_blob)
+            ).get("chunks", {})
+            bytes_done = sum(int(v.get("raw_size", 0)) for v in stage_meta.values() if isinstance(v, dict))
+            state.event_bus.publish(
+                "transfer.progress",
+                payload=TransferProgressSnapshot(
+                    blob_sha256=norm_blob,
+                    bytes_transferred=bytes_done,
+                    total_bytes=max(0, x_total_bytes),
+                    throughput_mbps=0.0,
+                    resumed_chunks=0,
+                    completed_chunks=completed,
+                    total_chunks=max(1, x_total_chunks),
+                    compression=x_compression,
+                ).model_dump(mode="json"),
+            )
+
+        return WANChunkUploadResponse(
+            blob_sha256=validate_sha256_hex(blob_sha256),
+            chunk_index=meta.index,
+            chunk_sha256=meta.sha256,
+            raw_size=meta.raw_size,
+            compressed_size=meta.compressed_size,
+        )
+
+    @router.post("/cas/wan/{blob_sha256}/complete", response_model=WANFinalizeResponse, summary="Reassemble, verify, and atomically commit WAN CAS blob")
+    async def ui_wan_complete(
+        blob_sha256: str,
+        req: WANFinalizeRequest,
+    ) -> WANFinalizeResponse:
+        try:
+            committed_sha = state.wan_transfers.finalize(
+                blob_sha256=blob_sha256,
+                total_chunks=req.total_chunks,
+                total_raw_size=req.total_raw_size,
+            )
+        except (WANTransferError, ValueError) as exc:
+            raise invalid_input_file_error(str(exc), field="blob_sha256")
+        return WANFinalizeResponse(blob_sha256=committed_sha, committed=True)
 
     @router.post("/shutdown", response_model=UIShutdownResponse, summary="Gracefully terminate background tasks and shut down UI sidecar")
     async def ui_shutdown() -> UIShutdownResponse:
@@ -981,6 +1132,10 @@ def create_ui_api_app(
         schemas.setdefault(
             "UIEvent",
             UIEvent.model_json_schema(ref_template="#/components/schemas/{model}"),
+        )
+        schemas.setdefault(
+            "TransferProgressSnapshot",
+            TransferProgressSnapshot.model_json_schema(ref_template="#/components/schemas/{model}"),
         )
         app.openapi_schema = schema
         return schema

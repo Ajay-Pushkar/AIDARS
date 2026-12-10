@@ -21,6 +21,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ui/cas/wan/{blob_sha256}/chunks/{chunk_index}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload a compressed, verified WAN CAS chunk */
+        post: operations["ui_wan_upload_chunk_api_v1_ui_cas_wan__blob_sha256__chunks__chunk_index__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ui/cas/wan/{blob_sha256}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reassemble, verify, and atomically commit WAN CAS blob */
+        post: operations["ui_wan_complete_api_v1_ui_cas_wan__blob_sha256__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ui/cas/wan/{blob_sha256}/missing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Query missing WAN CAS chunks for resumable upload */
+        get: operations["ui_wan_missing_chunks_api_v1_ui_cas_wan__blob_sha256__missing_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ui/jobs": {
         parameters: {
             query?: never;
@@ -83,6 +134,24 @@ export interface paths {
         put?: never;
         /** Create or redeem a 6-digit device pairing code */
         post: operations["ui_pair_node_api_v1_ui_nodes_pair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ui/settings/guardrails": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read worker resource guardrails and live acceptance status */
+        get: operations["ui_get_guardrails_api_v1_ui_settings_guardrails_get"];
+        put?: never;
+        /** Persist worker resource guardrails and broadcast updates */
+        post: operations["ui_set_guardrails_api_v1_ui_settings_guardrails_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -154,7 +223,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "BLENDER_NOT_FOUND" | "FFMPEG_NOT_FOUND" | "NO_WORKERS_ONLINE" | "INSUFFICIENT_RAM" | "INVALID_INPUT_FILE" | "JOB_NOT_FOUND" | "PAIRING_CODE_INVALID" | "PAIRING_CODE_EXPIRED" | "WORKER_DISCONNECTED" | "UNAUTHORIZED_SESSION" | "INTERNAL_ENGINE_ERROR";
+            code: "BLENDER_NOT_FOUND" | "FFMPEG_NOT_FOUND" | "NO_WORKERS_ONLINE" | "INSUFFICIENT_RAM" | "INVALID_INPUT_FILE" | "JOB_NOT_FOUND" | "PAIRING_CODE_INVALID" | "PAIRING_CODE_EXPIRED" | "HOST_UNREACHABLE" | "WORKER_DISCONNECTED" | "UNAUTHORIZED_SESSION" | "INTERNAL_ENGINE_ERROR";
             /** Message */
             message: string;
             /**
@@ -173,6 +242,7 @@ export interface components {
             app_version: string;
             /** Coordinator Id */
             coordinator_id: string;
+            guardrails?: components["schemas"]["WorkerGuardrails"];
             host_hardware: components["schemas"]["HostHardwareSummary"];
             /** Latest Event Seq */
             latest_event_seq: number;
@@ -185,6 +255,16 @@ export interface components {
              * @enum {string}
              */
             ui_mode: "desktop" | "dev";
+            /**
+             * Worker Accepting Jobs
+             * @default true
+             */
+            worker_accepting_jobs: boolean;
+            /**
+             * Worker Status Reason
+             * @default ready
+             */
+            worker_status_reason: string;
             /** Workers */
             workers: components["schemas"]["WorkerNodeSummary"][];
         };
@@ -266,6 +346,19 @@ export interface components {
              * @enum {string}
              */
             type: "file" | "directory" | "select" | "number" | "boolean" | "string";
+        };
+        /**
+         * GuardrailsStateResponse
+         * @description Canonical payload returned by GET and POST /api/v1/ui/settings/guardrails.
+         */
+        GuardrailsStateResponse: {
+            guardrails: components["schemas"]["WorkerGuardrails"];
+            /** Idle Seconds */
+            idle_seconds: number;
+            /** Worker Accepting Jobs */
+            worker_accepting_jobs: boolean;
+            /** Worker Status Reason */
+            worker_status_reason: string;
         };
         /**
          * HostHardwareSummary
@@ -403,6 +496,41 @@ export interface components {
              */
             tool: "blender" | "ffmpeg";
         };
+        /**
+         * TransferProgressSnapshot
+         * @description Progress snapshot emitted during chunked WAN transfers.
+         */
+        TransferProgressSnapshot: {
+            /** Blob Sha256 */
+            blob_sha256: string;
+            /** Bytes Transferred */
+            bytes_transferred: number;
+            /**
+             * Completed Chunks
+             * @default 0
+             */
+            completed_chunks: number;
+            /**
+             * Compression
+             * @default zstd
+             * @enum {string}
+             */
+            compression: "zstd" | "zlib" | "none";
+            /**
+             * Resumed Chunks
+             * @default 0
+             */
+            resumed_chunks: number;
+            /** Throughput Mbps */
+            throughput_mbps: number;
+            /** Total Bytes */
+            total_bytes: number;
+            /**
+             * Total Chunks
+             * @default 1
+             */
+            total_chunks: number;
+        };
         /** UIArtifactItem */
         UIArtifactItem: {
             /** Artifact Id */
@@ -442,7 +570,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "node.telemetry" | "job.queued" | "job.progress" | "chunk.rescued" | "job.completed" | "job.failed" | "error.actionable" | "pairing.updated";
+            type: "node.telemetry" | "job.queued" | "job.progress" | "chunk.rescued" | "job.completed" | "job.failed" | "error.actionable" | "pairing.updated" | "transfer.progress" | "guardrails.updated";
         };
         /** UIJobArtifactsResponse */
         UIJobArtifactsResponse: {
@@ -545,6 +673,87 @@ export interface components {
              */
             shutting_down: boolean;
         };
+        /** WANChunkUploadResponse */
+        WANChunkUploadResponse: {
+            /** Blob Sha256 */
+            blob_sha256: string;
+            /** Chunk Index */
+            chunk_index: number;
+            /** Chunk Sha256 */
+            chunk_sha256: string;
+            /** Compressed Size */
+            compressed_size: number;
+            /** Raw Size */
+            raw_size: number;
+        };
+        /** WANFinalizeRequest */
+        WANFinalizeRequest: {
+            /**
+             * Compression
+             * @default zstd
+             * @enum {string}
+             */
+            compression: "zstd" | "zlib" | "none";
+            /** Total Chunks */
+            total_chunks: number;
+            /** Total Raw Size */
+            total_raw_size?: number | null;
+        };
+        /** WANFinalizeResponse */
+        WANFinalizeResponse: {
+            /** Blob Sha256 */
+            blob_sha256: string;
+            /**
+             * Committed
+             * @default true
+             */
+            committed: boolean;
+        };
+        /** WANMissingChunksResponse */
+        WANMissingChunksResponse: {
+            /**
+             * Already Cached
+             * @default false
+             */
+            already_cached: boolean;
+            /** Blob Sha256 */
+            blob_sha256: string;
+            /** Missing Chunks */
+            missing_chunks?: number[];
+            /** Total Chunks */
+            total_chunks: number;
+        };
+        /**
+         * WorkerGuardrails
+         * @description Per-worker safety thresholds and activity pause preferences.
+         */
+        WorkerGuardrails: {
+            /**
+             * Idle Threshold Seconds
+             * @default 120
+             */
+            idle_threshold_seconds: number;
+            /**
+             * Max Cpu Percent
+             * @default 75
+             */
+            max_cpu_percent: number;
+            /**
+             * Max Ram Percent
+             * @default 70
+             */
+            max_ram_percent: number;
+            /**
+             * Pause When Active
+             * @default false
+             */
+            pause_when_active: boolean;
+            /**
+             * Paused Manually
+             * @default false
+             */
+            paused_manually: boolean;
+        };
         /** WorkerNodeSummary */
         WorkerNodeSummary: {
             /** Capabilities */
@@ -626,6 +835,252 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BootstrapResponse"];
+                };
+            };
+            /** @description Invalid input or pairing request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Unauthorized desktop session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Job or workload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Missing tool executable, low RAM, or validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Sanitized internal engine error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description No online workers or worker disconnected */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+        };
+    };
+    ui_wan_upload_chunk_api_v1_ui_cas_wan__blob_sha256__chunks__chunk_index__post: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Chunk-Sha256": string;
+                "X-Compression"?: "zstd" | "zlib" | "none";
+                "X-Raw-Size"?: number | null;
+                "X-Total-Chunks"?: number | null;
+                "X-Total-Bytes"?: number | null;
+                Authorization?: string | null;
+            };
+            path: {
+                blob_sha256: string;
+                chunk_index: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WANChunkUploadResponse"];
+                };
+            };
+            /** @description Invalid input or pairing request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Unauthorized desktop session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Job or workload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Missing tool executable, low RAM, or validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Sanitized internal engine error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description No online workers or worker disconnected */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+        };
+    };
+    ui_wan_complete_api_v1_ui_cas_wan__blob_sha256__complete_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+            };
+            path: {
+                blob_sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WANFinalizeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WANFinalizeResponse"];
+                };
+            };
+            /** @description Invalid input or pairing request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Unauthorized desktop session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Job or workload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Missing tool executable, low RAM, or validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Sanitized internal engine error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description No online workers or worker disconnected */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+        };
+    };
+    ui_wan_missing_chunks_api_v1_ui_cas_wan__blob_sha256__missing_get: {
+        parameters: {
+            query: {
+                total_chunks: number;
+            };
+            header?: {
+                Authorization?: string | null;
+            };
+            path: {
+                blob_sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WANMissingChunksResponse"];
                 };
             };
             /** @description Invalid input or pairing request */
@@ -942,6 +1397,162 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UIPairResponse"];
+                };
+            };
+            /** @description Invalid input or pairing request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Unauthorized desktop session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Job or workload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Missing tool executable, low RAM, or validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Sanitized internal engine error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description No online workers or worker disconnected */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+        };
+    };
+    ui_get_guardrails_api_v1_ui_settings_guardrails_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardrailsStateResponse"];
+                };
+            };
+            /** @description Invalid input or pairing request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Unauthorized desktop session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Job or workload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Missing tool executable, low RAM, or validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Sanitized internal engine error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description No online workers or worker disconnected */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+        };
+    };
+    ui_set_guardrails_api_v1_ui_settings_guardrails_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerGuardrails"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardrailsStateResponse"];
                 };
             };
             /** @description Invalid input or pairing request */

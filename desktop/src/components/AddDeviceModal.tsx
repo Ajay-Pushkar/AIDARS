@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, Copy, Laptop, Link2, RefreshCw, X } from "lucide-react";
+import { Check, Copy, Globe, Laptop, Link2, RefreshCw, Wifi, X } from "lucide-react";
 import {
   AidarActionableError,
   aidarApi,
+  connectMeshInvite,
+  createMeshInvite,
   type ActionableError,
+  type MeshConnectResponse,
+  type MeshInviteResponse,
   type PairingRedeemResult,
   type PairingSession,
   type UIPairRequest,
@@ -17,6 +21,27 @@ export interface AddDeviceModalProps {
   onClose: () => void;
   onPaired?: () => void;
   pairNodeFn?: (payload: UIPairRequest) => Promise<UIPairResponse>;
+  createMeshInviteFn?: (code: string, targetPort: number) => Promise<MeshInviteResponse | null>;
+  connectMeshInviteFn?: (ticket: string) => Promise<MeshConnectResponse>;
+  defaultHostPort?: number;
+}
+
+function extractPortFromEndpoints(endpoints: string[] | undefined, fallbackPort: number): number {
+  if (!endpoints || endpoints.length === 0) return fallbackPort;
+  for (const raw of endpoints) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.port) {
+        const portNum = Number(parsed.port);
+        if (Number.isInteger(portNum) && portNum > 0 && portNum <= 65535) {
+          return portNum;
+        }
+      }
+    } catch {
+      // Ignore malformed endpoint URLs
+    }
+  }
+  return fallbackPort;
 }
 
 export function AddDeviceModal({
@@ -24,30 +49,56 @@ export function AddDeviceModal({
   onClose,
   onPaired,
   pairNodeFn = aidarApi.pairNode,
+  createMeshInviteFn = createMeshInvite,
+  connectMeshInviteFn = connectMeshInvite,
+  defaultHostPort = 8000,
 }: AddDeviceModalProps) {
   const [tab, setTab] = useState<"host" | "worker">("host");
   const [session, setSession] = useState<PairingSession | null>(null);
+  const [meshInvite, setMeshInvite] = useState<MeshInviteResponse | null>(null);
   const [loadingCode, setLoadingCode] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [nowSeconds, setNowSeconds] = useState(() => Date.now() / 1000);
 
-  const [joinCode, setJoinCode] = useState("");
+  const [joinInput, setJoinInput] = useState("");
   const [hostUrl, setHostUrl] = useState("");
   const [joining, setJoining] = useState(false);
   const [redeemed, setRedeemed] = useState<PairingRedeemResult | null>(null);
+  const [connectedTransport, setConnectedTransport] = useState<string | null>(null);
   const [error, setError] = useState<ActionableError | null>(null);
+
+  const trimmedJoin = joinInput.trim();
+  const isRemoteInvite = trimmedJoin.toLowerCase().startsWith("aidar://pair/");
+  const isSixDigitCode = /^\d{6}$/.test(trimmedJoin);
 
   const generateHostCode = useCallback(async () => {
     setLoadingCode(true);
     setError(null);
     setCopied(false);
+    setCopiedLink(false);
+    setMeshInvite(null);
     try {
       const resp = await pairNodeFn({
         action: "create_code",
         ttl_seconds: 300,
         transport_mode: "lan",
       });
-      setSession(resp.session ?? null);
+      const created = resp.session ?? null;
+      setSession(created);
+
+      if (created?.code) {
+        try {
+          const targetPort = extractPortFromEndpoints(created.host_endpoints, defaultHostPort);
+          const invite = await createMeshInviteFn(created.code, targetPort);
+          if (invite && invite.invite_ticket) {
+            setMeshInvite(invite);
+          }
+        } catch {
+          // LAN pairing remains available even if remote mesh endpoint is unavailable
+          setMeshInvite(null);
+        }
+      }
     } catch (err) {
       if (err instanceof AidarActionableError) {
         setError(err.actionable);
@@ -63,7 +114,7 @@ export function AddDeviceModal({
     } finally {
       setLoadingCode(false);
     }
-  }, [pairNodeFn]);
+  }, [pairNodeFn, createMeshInviteFn, defaultHostPort]);
 
   useEffect(() => {
     if (!open) return;
@@ -93,30 +144,71 @@ export function AddDeviceModal({
     }
   };
 
+  const handleCopyInviteLink = async () => {
+    if (!meshInvite?.invite_ticket) return;
+    try {
+      await navigator.clipboard.writeText(meshInvite.invite_ticket);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // Clipboard may be unavailable in headless environments
+    }
+  };
+
   const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setJoining(true);
     setError(null);
     setRedeemed(null);
+    setConnectedTransport(null);
+
     try {
-      const resp = await pairNodeFn({
-        action: "join_code",
-        code: joinCode.trim(),
-        host_url: hostUrl.trim() || undefined,
-        transport_mode: "lan",
-        ttl_seconds: 300,
-        worker_info: { platform: "desktop" },
-      });
-      setRedeemed(resp.redeemed ?? null);
-      onPaired?.();
+      if (isRemoteInvite) {
+        const meshResp = await connectMeshInviteFn(trimmedJoin);
+        const resp = await pairNodeFn({
+          action: "join_code",
+          code: meshResp.pairing_code,
+          host_url: meshResp.local_proxy_url,
+          transport_mode: meshResp.transport_mode === "lan" ? "lan" : "mesh",
+          ttl_seconds: 300,
+          worker_info: {
+            platform: "desktop",
+            peer_node_id: meshResp.peer_node_id,
+            tunnel_transport: meshResp.transport_mode,
+          },
+        });
+        setRedeemed(resp.redeemed ?? null);
+        setConnectedTransport(meshResp.transport_mode);
+        onPaired?.();
+      } else {
+        const resp = await pairNodeFn({
+          action: "join_code",
+          code: trimmedJoin,
+          host_url: hostUrl.trim() || undefined,
+          transport_mode: "lan",
+          ttl_seconds: 300,
+          worker_info: { platform: "desktop" },
+        });
+        setRedeemed(resp.redeemed ?? null);
+        setConnectedTransport("lan");
+        onPaired?.();
+      }
     } catch (err) {
       if (err instanceof AidarActionableError) {
         setError(err.actionable);
+      } else if (err instanceof Error && isRemoteInvite) {
+        setError({
+          code: "HOST_UNREACHABLE",
+          title: "Couldn't reach host PC via remote invite",
+          message: err.message || "Make sure AIDAR is open on the host PC and double-check the invite link.",
+          recoverable: true,
+          action: { type: "RETRY_PAIRING", label: "Try Again", payload: {} },
+        });
       } else {
         setError({
           code: "PAIRING_CODE_INVALID",
           title: "Pairing failed",
-          message: "Could not join the cluster with that pairing code.",
+          message: "Could not join the cluster with that pairing code or invite link.",
           recoverable: true,
           action: { type: "RETRY_PAIRING", label: "Check Code", payload: {} },
         });
@@ -194,9 +286,22 @@ export function AddDeviceModal({
 
           {tab === "host" ? (
             <div className="space-y-4">
-              <p className="text-sm text-slate-300">
-                Enter this 6-digit pairing code on another PC running AIDAR on your network to connect it automatically.
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm text-slate-300">
+                  Share the 6-digit code on your local LAN, or copy the remote invite link to connect over the internet.
+                </p>
+                <span
+                  data-testid="host-transport-pill"
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                    meshInvite
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                      : "border-slate-700 bg-slate-800 text-slate-300"
+                  }`}
+                >
+                  {meshInvite ? <Globe className="h-3 w-3" /> : <Wifi className="h-3 w-3" />}
+                  <span>{meshInvite ? "Remote Mesh Ready" : "LAN Only"}</span>
+                </span>
+              </div>
 
               <div className="flex flex-col items-center rounded-xl border border-slate-800 bg-slate-950/70 px-6 py-6">
                 {loadingCode ? (
@@ -209,7 +314,7 @@ export function AddDeviceModal({
                     >
                       {session.code}
                     </div>
-                    <div className="mt-3 flex items-center gap-3 text-xs text-slate-400">
+                    <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-400">
                       <span>Expires in {formatCountdown(session.expires_at, nowSeconds)}</span>
                       <button
                         type="button"
@@ -219,6 +324,21 @@ export function AddDeviceModal({
                         {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                         <span>{copied ? "Copied" : "Copy Code"}</span>
                       </button>
+                      {meshInvite && (
+                        <button
+                          type="button"
+                          data-testid="copy-remote-invite-btn"
+                          onClick={handleCopyInviteLink}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                        >
+                          {copiedLink ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : (
+                            <Globe className="h-3.5 w-3.5 text-indigo-300" />
+                          )}
+                          <span>{copiedLink ? "Copied Link" : "Copy Remote Invite Link"}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => void generateHostCode()}
@@ -228,8 +348,16 @@ export function AddDeviceModal({
                         <span>New Code</span>
                       </button>
                     </div>
+                    {meshInvite && (
+                      <p
+                        data-testid="remote-invite-preview"
+                        className="mt-3 w-full truncate rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 font-mono text-[11px] text-slate-400"
+                      >
+                        {meshInvite.invite_ticket}
+                      </p>
+                    )}
                     {session.host_endpoints && session.host_endpoints.length > 0 && (
-                      <p className="mt-3 text-xs text-slate-500">
+                      <p className="mt-2 text-xs text-slate-500">
                         Host address: <span className="font-mono text-slate-300">{session.host_endpoints[0]}</span>
                       </p>
                     )}
@@ -241,40 +369,52 @@ export function AddDeviceModal({
             <form onSubmit={handleJoinSubmit} className="space-y-4">
               <div>
                 <label htmlFor="join-code-input" className="block text-xs font-medium text-slate-300">
-                  6-Digit Pairing Code
+                  6-Digit Pairing Code or Remote Invite Link
                 </label>
                 <input
                   id="join-code-input"
                   type="text"
-                  inputMode="numeric"
-                  maxLength={6}
                   required
-                  placeholder="042819"
-                  value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-lg tracking-widest text-slate-100 placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+                  placeholder="042819 or aidar://pair/..."
+                  value={joinInput}
+                  onChange={(e) => setJoinInput(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
                 />
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {isRemoteInvite
+                    ? "Remote invite detected — AIDAR will automatically establish an encrypted tunnel with no IP entry required."
+                    : "Enter the 6-digit LAN code or paste an aidar://pair/... link from any remote host."}
+                </p>
               </div>
 
-              <div>
-                <label htmlFor="join-host-url" className="block text-xs font-medium text-slate-300">
-                  Host Address (Optional)
-                </label>
-                <input
-                  id="join-host-url"
-                  type="url"
-                  placeholder="http://host-address:port"
-                  value={hostUrl}
-                  onChange={(e) => setHostUrl(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
-                />
-              </div>
+              {!isRemoteInvite && (
+                <div>
+                  <label htmlFor="join-host-url" className="block text-xs font-medium text-slate-300">
+                    Host Address (Optional)
+                  </label>
+                  <input
+                    id="join-host-url"
+                    type="url"
+                    placeholder="http://host-address:port"
+                    value={hostUrl}
+                    onChange={(e) => setHostUrl(e.target.value)}
+                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              )}
 
               {redeemed && (
                 <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-200">
-                  <div className="flex items-center gap-2 font-medium">
-                    <Link2 className="h-4 w-4" />
-                    <span>Paired with {redeemed.coordinator_url}</span>
+                  <div className="flex items-center justify-between gap-2 font-medium">
+                    <div className="flex items-center gap-2">
+                      <Link2 className="h-4 w-4" />
+                      <span>Paired with {redeemed.coordinator_url}</span>
+                    </div>
+                    {connectedTransport && (
+                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[11px] uppercase tracking-wide text-emerald-200">
+                        {connectedTransport}
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
@@ -289,7 +429,7 @@ export function AddDeviceModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={joining || joinCode.length !== 6}
+                  disabled={joining || (!isRemoteInvite && !isSixDigitCode)}
                   className="rounded-lg bg-indigo-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {joining ? "Joining..." : "Join Cluster"}

@@ -17,6 +17,7 @@
               "JOB_NOT_FOUND",
               "PAIRING_CODE_INVALID",
               "PAIRING_CODE_EXPIRED",
+              "HOST_UNREACHABLE",
               "WORKER_DISCONNECTED",
               "UNAUTHORIZED_SESSION",
               "INTERNAL_ENGINE_ERROR"
@@ -64,6 +65,9 @@
             "title": "Coordinator Id",
             "type": "string"
           },
+          "guardrails": {
+            "$ref": "#/components/schemas/WorkerGuardrails"
+          },
           "host_hardware": {
             "$ref": "#/components/schemas/HostHardwareSummary"
           },
@@ -84,6 +88,16 @@
               "dev"
             ],
             "title": "Ui Mode",
+            "type": "string"
+          },
+          "worker_accepting_jobs": {
+            "default": true,
+            "title": "Worker Accepting Jobs",
+            "type": "boolean"
+          },
+          "worker_status_reason": {
+            "default": "ready",
+            "title": "Worker Status Reason",
             "type": "string"
           },
           "workers": {
@@ -331,6 +345,34 @@
           "type"
         ],
         "title": "FieldSchema",
+        "type": "object"
+      },
+      "GuardrailsStateResponse": {
+        "description": "Canonical payload returned by GET and POST /api/v1/ui/settings/guardrails.",
+        "properties": {
+          "guardrails": {
+            "$ref": "#/components/schemas/WorkerGuardrails"
+          },
+          "idle_seconds": {
+            "title": "Idle Seconds",
+            "type": "number"
+          },
+          "worker_accepting_jobs": {
+            "title": "Worker Accepting Jobs",
+            "type": "boolean"
+          },
+          "worker_status_reason": {
+            "title": "Worker Status Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "guardrails",
+          "worker_accepting_jobs",
+          "worker_status_reason",
+          "idle_seconds"
+        ],
+        "title": "GuardrailsStateResponse",
         "type": "object"
       },
       "HostHardwareSummary": {
@@ -613,6 +655,66 @@
         "title": "ToolSettingUpdateRequest",
         "type": "object"
       },
+      "TransferProgressSnapshot": {
+        "description": "Progress snapshot emitted during chunked WAN transfers.",
+        "properties": {
+          "blob_sha256": {
+            "title": "Blob Sha256",
+            "type": "string"
+          },
+          "bytes_transferred": {
+            "minimum": 0,
+            "title": "Bytes Transferred",
+            "type": "integer"
+          },
+          "completed_chunks": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Completed Chunks",
+            "type": "integer"
+          },
+          "compression": {
+            "default": "zstd",
+            "enum": [
+              "zstd",
+              "zlib",
+              "none"
+            ],
+            "title": "Compression",
+            "type": "string"
+          },
+          "resumed_chunks": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Resumed Chunks",
+            "type": "integer"
+          },
+          "throughput_mbps": {
+            "minimum": 0.0,
+            "title": "Throughput Mbps",
+            "type": "number"
+          },
+          "total_bytes": {
+            "minimum": 0,
+            "title": "Total Bytes",
+            "type": "integer"
+          },
+          "total_chunks": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Total Chunks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "blob_sha256",
+          "bytes_transferred",
+          "total_bytes",
+          "throughput_mbps"
+        ],
+        "title": "TransferProgressSnapshot",
+        "type": "object"
+      },
       "UIArtifactItem": {
         "properties": {
           "artifact_id": {
@@ -705,7 +807,9 @@
               "job.completed",
               "job.failed",
               "error.actionable",
-              "pairing.updated"
+              "pairing.updated",
+              "transfer.progress",
+              "guardrails.updated"
             ],
             "title": "Type",
             "type": "string"
@@ -941,6 +1045,161 @@
           }
         },
         "title": "UIShutdownResponse",
+        "type": "object"
+      },
+      "WANChunkUploadResponse": {
+        "properties": {
+          "blob_sha256": {
+            "title": "Blob Sha256",
+            "type": "string"
+          },
+          "chunk_index": {
+            "title": "Chunk Index",
+            "type": "integer"
+          },
+          "chunk_sha256": {
+            "title": "Chunk Sha256",
+            "type": "string"
+          },
+          "compressed_size": {
+            "title": "Compressed Size",
+            "type": "integer"
+          },
+          "raw_size": {
+            "title": "Raw Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "blob_sha256",
+          "chunk_index",
+          "chunk_sha256",
+          "raw_size",
+          "compressed_size"
+        ],
+        "title": "WANChunkUploadResponse",
+        "type": "object"
+      },
+      "WANFinalizeRequest": {
+        "properties": {
+          "compression": {
+            "default": "zstd",
+            "enum": [
+              "zstd",
+              "zlib",
+              "none"
+            ],
+            "title": "Compression",
+            "type": "string"
+          },
+          "total_chunks": {
+            "minimum": 1.0,
+            "title": "Total Chunks",
+            "type": "integer"
+          },
+          "total_raw_size": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Raw Size"
+          }
+        },
+        "required": [
+          "total_chunks"
+        ],
+        "title": "WANFinalizeRequest",
+        "type": "object"
+      },
+      "WANFinalizeResponse": {
+        "properties": {
+          "blob_sha256": {
+            "title": "Blob Sha256",
+            "type": "string"
+          },
+          "committed": {
+            "default": true,
+            "title": "Committed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "blob_sha256"
+        ],
+        "title": "WANFinalizeResponse",
+        "type": "object"
+      },
+      "WANMissingChunksResponse": {
+        "properties": {
+          "already_cached": {
+            "default": false,
+            "title": "Already Cached",
+            "type": "boolean"
+          },
+          "blob_sha256": {
+            "title": "Blob Sha256",
+            "type": "string"
+          },
+          "missing_chunks": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Missing Chunks",
+            "type": "array"
+          },
+          "total_chunks": {
+            "title": "Total Chunks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "blob_sha256",
+          "total_chunks"
+        ],
+        "title": "WANMissingChunksResponse",
+        "type": "object"
+      },
+      "WorkerGuardrails": {
+        "description": "Per-worker safety thresholds and activity pause preferences.",
+        "properties": {
+          "idle_threshold_seconds": {
+            "default": 120,
+            "maximum": 3600.0,
+            "minimum": 30.0,
+            "title": "Idle Threshold Seconds",
+            "type": "integer"
+          },
+          "max_cpu_percent": {
+            "default": 75,
+            "maximum": 100.0,
+            "minimum": 25.0,
+            "title": "Max Cpu Percent",
+            "type": "integer"
+          },
+          "max_ram_percent": {
+            "default": 70,
+            "maximum": 90.0,
+            "minimum": 25.0,
+            "title": "Max Ram Percent",
+            "type": "integer"
+          },
+          "pause_when_active": {
+            "default": false,
+            "title": "Pause When Active",
+            "type": "boolean"
+          },
+          "paused_manually": {
+            "default": false,
+            "title": "Paused Manually",
+            "type": "boolean"
+          }
+        },
+        "title": "WorkerGuardrails",
         "type": "object"
       },
       "WorkerNodeSummary": {
@@ -1201,6 +1460,431 @@
           }
         },
         "summary": "Fetch UI bootstrap hardware, tools, cluster, and job state",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/cas/wan/{blob_sha256}/chunks/{chunk_index}": {
+      "post": {
+        "operationId": "ui_wan_upload_chunk_api_v1_ui_cas_wan__blob_sha256__chunks__chunk_index__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "blob_sha256",
+            "required": true,
+            "schema": {
+              "title": "Blob Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chunk_index",
+            "required": true,
+            "schema": {
+              "title": "Chunk Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Chunk-Sha256",
+            "required": true,
+            "schema": {
+              "title": "X-Chunk-Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Compression",
+            "required": false,
+            "schema": {
+              "default": "zstd",
+              "enum": [
+                "zstd",
+                "zlib",
+                "none"
+              ],
+              "title": "X-Compression",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Raw-Size",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Raw-Size"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Total-Chunks",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Total-Chunks"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Total-Bytes",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Total-Bytes"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WANChunkUploadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Upload a compressed, verified WAN CAS chunk",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/cas/wan/{blob_sha256}/complete": {
+      "post": {
+        "operationId": "ui_wan_complete_api_v1_ui_cas_wan__blob_sha256__complete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "blob_sha256",
+            "required": true,
+            "schema": {
+              "title": "Blob Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WANFinalizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WANFinalizeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Reassemble, verify, and atomically commit WAN CAS blob",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/cas/wan/{blob_sha256}/missing": {
+      "get": {
+        "operationId": "ui_wan_missing_chunks_api_v1_ui_cas_wan__blob_sha256__missing_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "blob_sha256",
+            "required": true,
+            "schema": {
+              "title": "Blob Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "total_chunks",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Total Chunks",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WANMissingChunksResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Query missing WAN CAS chunks for resumable upload",
         "tags": [
           "Local UI API"
         ]
@@ -1635,6 +2319,212 @@
           }
         },
         "summary": "Create or redeem a 6-digit device pairing code",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/settings/guardrails": {
+      "get": {
+        "operationId": "ui_get_guardrails_api_v1_ui_settings_guardrails_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardrailsStateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Read worker resource guardrails and live acceptance status",
+        "tags": [
+          "Local UI API"
+        ]
+      },
+      "post": {
+        "operationId": "ui_set_guardrails_api_v1_ui_settings_guardrails_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerGuardrails"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardrailsStateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Persist worker resource guardrails and broadcast updates",
         "tags": [
           "Local UI API"
         ]

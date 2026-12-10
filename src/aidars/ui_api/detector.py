@@ -107,6 +107,15 @@ class UIConfigStore:
         data["tools"] = tools
         return self.save(data)
 
+    def get_guardrails(self) -> Dict[str, Any]:
+        raw = self.load().get("guardrails")
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def set_guardrails(self, guardrails: Dict[str, Any]) -> Path:
+        data = self.load()
+        data["guardrails"] = dict(guardrails)
+        return self.save(data)
+
 
 def validate_executable_path(raw_path: str, tool: str = "executable") -> str:
     """Validate that a user-submitted executable path points to an actual runnable file."""

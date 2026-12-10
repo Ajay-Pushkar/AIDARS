@@ -1,10 +1,18 @@
+mod mesh;
 mod sidecar;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Manager, RunEvent, WindowEvent};
 
-use crate::sidecar::{get_sidecar_connection, shutdown_sidecar, spawn_sidecar, SidecarState};
+use crate::mesh::{
+    connect_mesh_invite, create_mesh_invite, disconnect_mesh_tunnel, get_mesh_status,
+    shutdown_mesh, MeshState,
+};
+use crate::sidecar::{
+    get_sidecar_connection, shutdown_sidecar, spawn_sidecar, toggle_worker_pause_http,
+    SidecarState,
+};
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -21,7 +29,14 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
         .manage(SidecarState::default())
-        .invoke_handler(tauri::generate_handler![get_sidecar_connection])
+        .manage(MeshState::default())
+        .invoke_handler(tauri::generate_handler![
+            get_sidecar_connection,
+            get_mesh_status,
+            create_mesh_invite,
+            connect_mesh_invite,
+            disconnect_mesh_tunnel
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             let proc = spawn_sidecar(&handle).map_err(|err| {
@@ -37,17 +52,38 @@ pub fn run() {
             }
 
             let open_item = MenuItem::with_id(app, "open_aidar", "Open AIDAR", true, None::<&str>)?;
+            let pause_item = MenuItem::with_id(
+                app,
+                "toggle_pause_worker",
+                "Pause Worker",
+                true,
+                None::<&str>,
+            )?;
             let quit_item = MenuItem::with_id(app, "quit_aidar", "Quit AIDAR", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&open_item, &pause_item, &quit_item])?;
 
+            let pause_item_handle = pause_item.clone();
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("AIDAR Studio")
-                .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                .on_menu_event(move |app_handle, event| match event.id.as_ref() {
                     "open_aidar" => show_main_window(app_handle),
+                    "toggle_pause_worker" => {
+                        let sidecar_state = app_handle.state::<SidecarState>();
+                        if let Ok(paused) = toggle_worker_pause_http(&sidecar_state) {
+                            let label = if paused {
+                                "Resume Worker"
+                            } else {
+                                "Pause Worker"
+                            };
+                            let _ = pause_item_handle.set_text(label);
+                        }
+                    }
                     "quit_aidar" => {
-                        let state = app_handle.state::<SidecarState>();
-                        shutdown_sidecar(&state);
+                        let mesh_state = app_handle.state::<MeshState>();
+                        shutdown_mesh(&mesh_state);
+                        let sidecar_state = app_handle.state::<SidecarState>();
+                        shutdown_sidecar(&sidecar_state);
                         app_handle.exit(0);
                     }
                     _ => {}
@@ -71,6 +107,8 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::Exit) {
+            let mesh_state = app_handle.state::<MeshState>();
+            shutdown_mesh(&mesh_state);
             let state = app_handle.state::<SidecarState>();
             shutdown_sidecar(&state);
         }

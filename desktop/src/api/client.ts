@@ -21,8 +21,37 @@ export type UIPairResponse = components["schemas"]["UIPairResponse"];
 export type PairingSession = components["schemas"]["PairingSession"];
 export type PairingRedeemResult = components["schemas"]["PairingRedeemResult"];
 export type ToolSettingUpdateRequest = components["schemas"]["ToolSettingUpdateRequest"];
+export type WorkerGuardrails = components["schemas"]["WorkerGuardrails"];
+export type GuardrailsStateResponse = components["schemas"]["GuardrailsStateResponse"];
+export type TransferProgressSnapshot = components["schemas"]["TransferProgressSnapshot"];
 export type UIShutdownResponse = components["schemas"]["UIShutdownResponse"];
 export type UIEvent = components["schemas"]["UIEvent"];
+
+export interface MeshStatus {
+  enabled: boolean;
+  node_id: string | null;
+  relay_connected: boolean;
+  active_tunnels: number;
+  transport_mode: "direct" | "relay" | "lan";
+}
+
+export interface MeshInviteResponse {
+  invite_ticket: string;
+  short_code: string;
+  node_id: string;
+  relay_url: string | null;
+}
+
+export interface MeshConnectResponse {
+  local_proxy_url: string;
+  peer_node_id: string;
+  pairing_code: string;
+  transport_mode: "direct" | "relay" | "lan";
+}
+
+export interface MeshDisconnectResponse {
+  disconnected: boolean;
+}
 
 export interface SidecarConnection {
   base_url: string;
@@ -191,8 +220,64 @@ export const aidarApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getGuardrails: (): Promise<GuardrailsStateResponse> =>
+    apiRequest("/api/v1/ui/settings/guardrails"),
+  updateGuardrails: (payload: WorkerGuardrails): Promise<GuardrailsStateResponse> =>
+    apiRequest("/api/v1/ui/settings/guardrails", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   shutdown: (): Promise<UIShutdownResponse> =>
     apiRequest("/api/v1/ui/shutdown", {
       method: "POST",
     }),
 };
+
+export async function getMeshStatus(): Promise<MeshStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      enabled: false,
+      node_id: null,
+      relay_connected: false,
+      active_tunnels: 0,
+      transport_mode: "lan",
+    };
+  }
+  return invoke<MeshStatus>("get_mesh_status");
+}
+
+export async function createMeshInvite(
+  pairingCode: string,
+  targetPort: number
+): Promise<MeshInviteResponse | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<MeshInviteResponse>("create_mesh_invite", {
+    pairingCode,
+    targetPort,
+  });
+}
+
+export async function connectMeshInvite(inviteTicket: string): Promise<MeshConnectResponse> {
+  if (!isTauriRuntime()) {
+    throw new AidarActionableError(
+      {
+        code: "HOST_UNREACHABLE",
+        title: "Desktop app required for remote invite links",
+        message: "Open the AIDAR Desktop app to connect via a remote aidar://pair/ invite link.",
+        recoverable: true,
+        action: { type: "RETRY_PAIRING", label: "Try Again", payload: {} },
+      },
+      400
+    );
+  }
+  return invoke<MeshConnectResponse>("connect_mesh_invite", { inviteTicket });
+}
+
+export async function disconnectMeshTunnel(peerNodeId: string): Promise<MeshDisconnectResponse> {
+  if (!isTauriRuntime()) {
+    return { disconnected: false };
+  }
+  return invoke<MeshDisconnectResponse>("disconnect_mesh_tunnel", { peerNodeId });
+}

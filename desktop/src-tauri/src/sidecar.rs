@@ -288,6 +288,109 @@ pub fn get_sidecar_connection(state: tauri::State<'_, SidecarState>) -> Result<S
     })
 }
 
+fn send_loopback_http(
+    host: &str,
+    port: u16,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Option<&str>,
+) -> Result<String, String> {
+    use std::io::Read;
+
+    let addr_str = format!("{host}:{port}");
+    let addr: SocketAddr = addr_str
+        .parse()
+        .map_err(|e| format!("Invalid sidecar address {addr_str}: {e}"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+        .map_err(|e| format!("Failed connecting to sidecar: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+
+    let payload = body.unwrap_or("");
+    let req = if body.is_some() {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        )
+    } else {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        )
+    };
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Failed writing sidecar HTTP request: {e}"))?;
+    let _ = stream.flush();
+
+    let mut raw = String::new();
+    stream
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("Failed reading sidecar HTTP response: {e}"))?;
+    let body_part = raw
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b)
+        .unwrap_or(&raw)
+        .trim()
+        .to_string();
+    Ok(body_part)
+}
+
+pub fn toggle_worker_pause_http(state: &SidecarState) -> Result<bool, String> {
+    let (host, port, token) = {
+        let guard = state
+            .inner
+            .lock()
+            .map_err(|_| "Sidecar state lock poisoned".to_string())?;
+        let proc = guard
+            .as_ref()
+            .ok_or_else(|| "AIDAR local engine is not running".to_string())?;
+        (proc.host.clone(), proc.port, proc.token.clone())
+    };
+
+    let current_body = send_loopback_http(
+        &host,
+        port,
+        "GET",
+        "/api/v1/ui/settings/guardrails",
+        &token,
+        None,
+    )?;
+    let parsed: serde_json::Value = serde_json::from_str(&current_body)
+        .map_err(|e| format!("Invalid guardrails JSON from sidecar: {e}"))?;
+    let mut guardrails = parsed
+        .get("guardrails")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    let current_paused = guardrails
+        .get("paused_manually")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let next_paused = !current_paused;
+    if let Some(obj) = guardrails.as_object_mut() {
+        obj.insert("paused_manually".to_string(), serde_json::Value::Bool(next_paused));
+    }
+
+    let post_payload = serde_json::to_string(&guardrails)
+        .map_err(|e| format!("Failed to encode guardrails update: {e}"))?;
+    let updated_body = send_loopback_http(
+        &host,
+        port,
+        "POST",
+        "/api/v1/ui/settings/guardrails",
+        &token,
+        Some(&post_payload),
+    )?;
+    let updated_json: serde_json::Value =
+        serde_json::from_str(&updated_body).unwrap_or_else(|_| serde_json::json!({}));
+    Ok(updated_json
+        .get("guardrails")
+        .and_then(|g| g.get("paused_manually"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(next_paused))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

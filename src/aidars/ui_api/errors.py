@@ -21,6 +21,7 @@ ActionableErrorCode = Literal[
     "JOB_NOT_FOUND",
     "PAIRING_CODE_INVALID",
     "PAIRING_CODE_EXPIRED",
+    "HOST_UNREACHABLE",
     "WORKER_DISCONNECTED",
     "UNAUTHORIZED_SESSION",
     "INTERNAL_ENGINE_ERROR",
@@ -175,6 +176,24 @@ def job_not_found_error(job_id: str) -> ActionableAPIError:
             action=ErrorAction(type="NONE", label="Dismiss", payload={"job_id": job_id}),
         ),
         status_code=status.HTTP_404_NOT_FOUND,
+    )
+
+
+def host_unreachable_error(host_url: Optional[str] = None) -> ActionableAPIError:
+    payload: Dict[str, Any] = {"host_url": host_url} if host_url else {}
+    return ActionableAPIError(
+        ActionableError(
+            code="HOST_UNREACHABLE",
+            title="Couldn't reach host PC",
+            message="Make sure AIDAR is open on the host PC and double-check the invite or code.",
+            recoverable=True,
+            action=ErrorAction(
+                type="RETRY_PAIRING",
+                label="Try Again",
+                payload=payload,
+            ),
+        ),
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
     )
 
 

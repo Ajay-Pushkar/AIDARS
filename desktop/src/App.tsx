@@ -147,6 +147,24 @@ export function App() {
         );
       } else if (ev.type === "error.actionable" && payload.error) {
         setGlobalError(payload.error as ActionableError);
+      } else if (ev.type === "guardrails.updated") {
+        setBootstrap((prev) =>
+          prev
+            ? {
+                ...prev,
+                guardrails:
+                  (payload.guardrails as BootstrapResponse["guardrails"]) ?? prev.guardrails,
+                worker_accepting_jobs:
+                  typeof payload.worker_accepting_jobs === "boolean"
+                    ? payload.worker_accepting_jobs
+                    : prev.worker_accepting_jobs,
+                worker_status_reason:
+                  typeof payload.worker_status_reason === "string"
+                    ? payload.worker_status_reason
+                    : prev.worker_status_reason,
+              }
+            : prev
+        );
       }
     },
     [loadBootstrapAndCatalog]

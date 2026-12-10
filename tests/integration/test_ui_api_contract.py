@@ -306,3 +306,142 @@ def test_desktop_sidecar_subprocess_handshake_auth_and_shutdown(tmp_path: Path) 
         if proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=5.0)
+
+
+def test_pair_unreachable_host_returns_503_actionable_error(tmp_path: Path) -> None:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        unused_port = s.getsockname()[1]
+
+    state = UIServiceState(
+        cas_adapter=LocalCASAdapter(cas_dir=tmp_path / "cas"),
+        detector=ToolDetector(config_store=UIConfigStore(config_path=tmp_path / "cfg.json")),
+        ui_mode="desktop",
+        session_token="phase3-pair-token",
+    )
+    app = create_ui_api_app(state=state, start_background_tasks=False)
+    headers = {"Authorization": "Bearer phase3-pair-token"}
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/ui/nodes/pair",
+            headers=headers,
+            json={
+                "action": "join_code",
+                "code": "123456",
+                "host_url": f"http://127.0.0.1:{unused_port}",
+            },
+        )
+        assert resp.status_code == 503
+        body = resp.json()
+        assert body["code"] == "HOST_UNREACHABLE"
+        assert body["recoverable"] is True
+        assert body["action"]["type"] == "RETRY_PAIRING"
+        assert "Traceback" not in resp.text
+
+
+def test_guardrails_routes_bootstrap_and_ws_event(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "ui_cfg.json"
+    state = UIServiceState(
+        cas_adapter=LocalCASAdapter(cas_dir=tmp_path / "cas"),
+        detector=ToolDetector(config_store=UIConfigStore(config_path=cfg_path)),
+        ui_mode="desktop",
+        session_token="phase3-guard-token",
+    )
+    app = create_ui_api_app(state=state, start_background_tasks=False)
+    headers = {"Authorization": "Bearer phase3-guard-token"}
+
+    with TestClient(app) as client:
+        boot = client.get("/api/v1/ui/bootstrap", headers=headers)
+        assert boot.status_code == 200
+        boot_json = boot.json()
+        assert "guardrails" in boot_json
+        assert boot_json["guardrails"]["max_cpu_percent"] == 75
+        assert boot_json["worker_accepting_jobs"] is True
+
+        g_get = client.get("/api/v1/ui/settings/guardrails", headers=headers)
+        assert g_get.status_code == 200
+        assert g_get.json()["guardrails"]["max_ram_percent"] == 70
+
+        with client.websocket_connect("/api/v1/ui/events?token=phase3-guard-token&last_seq=0") as ws:
+            g_post = client.post(
+                "/api/v1/ui/settings/guardrails",
+                headers=headers,
+                json={
+                    "max_cpu_percent": 55,
+                    "max_ram_percent": 60,
+                    "pause_when_active": True,
+                    "idle_threshold_seconds": 180,
+                    "paused_manually": True,
+                },
+            )
+            assert g_post.status_code == 200
+            posted = g_post.json()
+            assert posted["guardrails"]["max_cpu_percent"] == 55
+            assert posted["worker_accepting_jobs"] is False
+            assert posted["worker_status_reason"] == "paused_manually"
+
+            ev = ws.receive_json()
+            assert ev["type"] == "guardrails.updated"
+            assert ev["payload"]["guardrails"]["paused_manually"] is True
+
+
+def test_wan_cas_chunk_http_resumable_roundtrip(tmp_path: Path) -> None:
+    from aidars.storage.wan_transfer import WANTransferSession, compress_payload
+
+    cas = LocalCASAdapter(cas_dir=tmp_path / "cas")
+    state = UIServiceState(
+        cas_adapter=cas,
+        detector=ToolDetector(config_store=UIConfigStore(config_path=tmp_path / "cfg.json")),
+        ui_mode="desktop",
+        session_token="phase3-wan-token",
+    )
+    app = create_ui_api_app(state=state, start_background_tasks=False)
+    headers = {"Authorization": "Bearer phase3-wan-token"}
+
+    blob = b"AIDAR_PHASE3_WAN_HTTP_CAS_PAYLOAD_" * 3000
+    manifest = WANTransferSession.build_manifest(blob, chunk_size=32 * 1024)
+
+    with TestClient(app) as client:
+        r_miss = client.get(
+            f"/api/v1/ui/cas/wan/{manifest.blob_sha256}/missing",
+            params={"total_chunks": manifest.total_chunks},
+            headers=headers,
+        )
+        assert r_miss.status_code == 200
+        assert r_miss.json()["missing_chunks"] == list(range(manifest.total_chunks))
+
+        for chunk_meta in manifest.chunks:
+            start = chunk_meta.index * manifest.chunk_size
+            raw_slice = blob[start : start + manifest.chunk_size]
+            comp, codec = compress_payload(raw_slice, codec=manifest.compression)
+            r_up = client.post(
+                f"/api/v1/ui/cas/wan/{manifest.blob_sha256}/chunks/{chunk_meta.index}",
+                headers={
+                    **headers,
+                    "X-Chunk-Sha256": chunk_meta.sha256,
+                    "X-Compression": codec,
+                    "X-Raw-Size": str(chunk_meta.raw_size),
+                    "X-Total-Chunks": str(manifest.total_chunks),
+                    "X-Total-Bytes": str(manifest.total_raw_size),
+                },
+                content=comp,
+            )
+            assert r_up.status_code == 200
+
+        r_fin = client.post(
+            f"/api/v1/ui/cas/wan/{manifest.blob_sha256}/complete",
+            headers=headers,
+            json={
+                "total_chunks": manifest.total_chunks,
+                "total_raw_size": manifest.total_raw_size,
+                "compression": manifest.compression,
+            },
+        )
+        assert r_fin.status_code == 200
+        assert r_fin.json()["committed"] is True
+        assert cas.has_asset(manifest.blob_sha256)
+        assert cas.get_asset_path(manifest.blob_sha256).read_bytes() == blob  # type: ignore[union-attr]
+

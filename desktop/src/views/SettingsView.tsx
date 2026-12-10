@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, FolderOpen, Save } from "lucide-react";
+import { Check, Copy, FolderOpen, Pause, Play, Save, ShieldCheck } from "lucide-react";
 import {
   AidarActionableError,
   aidarApi,
   type ActionableError,
   type BootstrapResponse,
+  type GuardrailsStateResponse,
   type SidecarConnection,
+  type WorkerGuardrails,
 } from "../api/client";
 import { ActionableErrorBanner } from "../components/ActionableErrorBanner";
 import { pickLocalPath } from "../lib/tauriBridge";
@@ -16,7 +18,16 @@ export interface SettingsViewProps {
   wsConnected: boolean;
   lastSeq: number;
   onRefresh: () => Promise<void> | void;
+  updateGuardrailsFn?: (payload: WorkerGuardrails) => Promise<GuardrailsStateResponse>;
 }
+
+const DEFAULT_GUARDRAILS: WorkerGuardrails = {
+  max_cpu_percent: 75,
+  max_ram_percent: 70,
+  pause_when_active: false,
+  idle_threshold_seconds: 120,
+  paused_manually: false,
+};
 
 export function SettingsView({
   bootstrap,
@@ -24,10 +35,17 @@ export function SettingsView({
   wsConnected,
   lastSeq,
   onRefresh,
+  updateGuardrailsFn = aidarApi.updateGuardrails,
 }: SettingsViewProps) {
   const [blenderPath, setBlenderPath] = useState(bootstrap?.tools?.blender?.executable_path ?? "");
   const [ffmpegPath, setFfmpegPath] = useState(bootstrap?.tools?.ffmpeg?.executable_path ?? "");
   const [savingTool, setSavingTool] = useState<"blender" | "ffmpeg" | null>(null);
+
+  const [guardrails, setGuardrails] = useState<WorkerGuardrails>(
+    bootstrap?.guardrails ?? DEFAULT_GUARDRAILS
+  );
+  const [savingGuardrails, setSavingGuardrails] = useState(false);
+
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [copiedDiag, setCopiedDiag] = useState(false);
   const [error, setError] = useState<ActionableError | null>(null);
@@ -35,6 +53,9 @@ export function SettingsView({
   useEffect(() => {
     setBlenderPath(bootstrap?.tools?.blender?.executable_path ?? "");
     setFfmpegPath(bootstrap?.tools?.ffmpeg?.executable_path ?? "");
+    if (bootstrap?.guardrails) {
+      setGuardrails(bootstrap.guardrails);
+    }
   }, [bootstrap]);
 
   const saveTool = async (tool: "blender" | "ffmpeg", exePath: string) => {
@@ -67,6 +88,34 @@ export function SettingsView({
     }
   };
 
+  const persistGuardrails = async (next: WorkerGuardrails, msg: string) => {
+    setSavingGuardrails(true);
+    setError(null);
+    setSavedMsg(null);
+    try {
+      const resp = await updateGuardrailsFn(next);
+      setGuardrails(resp.guardrails);
+      setSavedMsg(msg);
+      await onRefresh();
+    } catch (err) {
+      if (err instanceof AidarActionableError) {
+        setError(err.actionable);
+      }
+    } finally {
+      setSavingGuardrails(false);
+    }
+  };
+
+  const handleToggleManualPause = async () => {
+    const nextPaused = !guardrails.paused_manually;
+    const next = { ...guardrails, paused_manually: nextPaused };
+    setGuardrails(next);
+    await persistGuardrails(
+      next,
+      nextPaused ? "Worker paused manually." : "Worker resumed and ready for jobs."
+    );
+  };
+
   const handleCopyDiagnostics = async () => {
     const payload = {
       app_version: bootstrap?.app_version,
@@ -77,6 +126,9 @@ export function SettingsView({
       last_seq: lastSeq,
       host_hardware: bootstrap?.host_hardware,
       tools: bootstrap?.tools,
+      guardrails,
+      worker_accepting_jobs: bootstrap?.worker_accepting_jobs,
+      worker_status_reason: bootstrap?.worker_status_reason,
     };
     try {
       await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
@@ -87,11 +139,22 @@ export function SettingsView({
     }
   };
 
+  const acceptingJobs = !guardrails.paused_manually && (bootstrap?.worker_accepting_jobs ?? true);
+  const statusLabel = guardrails.paused_manually
+    ? "Paused Manually"
+    : bootstrap?.worker_status_reason === "user_active"
+      ? "Paused (PC In Use)"
+      : acceptingJobs
+        ? "Accepting Jobs"
+        : "Paused";
+
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-slate-100">Tools & Diagnostics</h1>
-        <p className="text-sm text-slate-400">Configure local render executables and inspect sidecar status.</p>
+        <h1 className="text-xl font-semibold text-slate-100">Tools, Safety &amp; Diagnostics</h1>
+        <p className="text-sm text-slate-400">
+          Configure local worker resource caps, idle auto-pause, external executables, and sidecar telemetry.
+        </p>
       </div>
 
       {error && <ActionableErrorBanner error={error} onDismiss={() => setError(null)} />}
@@ -100,6 +163,169 @@ export function SettingsView({
           {savedMsg}
         </div>
       )}
+
+      {/* Worker Safety & Guardrails */}
+      <section
+        data-testid="guardrails-section"
+        className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/90 p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="h-5 w-5 text-indigo-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-100">Worker Safety &amp; Guardrails</h2>
+              <p className="text-xs text-slate-400">
+                Keep this PC responsive while sharing compute with the cluster.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <span
+              data-testid="guardrails-status-badge"
+              className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                acceptingJobs
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : "bg-amber-500/15 text-amber-300"
+              }`}
+            >
+              {statusLabel}
+            </span>
+            <button
+              type="button"
+              data-testid="toggle-pause-worker-btn"
+              disabled={savingGuardrails}
+              onClick={() => void handleToggleManualPause()}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50 ${
+                guardrails.paused_manually
+                  ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+                  : "border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+              }`}
+            >
+              {guardrails.paused_manually ? (
+                <>
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Resume Worker</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3.5 w-3.5" />
+                  <span>Pause Worker</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-slate-300">
+              <label htmlFor="guardrails-cpu-slider">CPU Cap</label>
+              <span className="font-mono text-indigo-300">{guardrails.max_cpu_percent}%</span>
+            </div>
+            <input
+              id="guardrails-cpu-slider"
+              type="range"
+              min={25}
+              max={100}
+              step={5}
+              value={guardrails.max_cpu_percent ?? 75}
+              onChange={(e) =>
+                setGuardrails((prev) => ({
+                  ...prev,
+                  max_cpu_percent: Number(e.target.value),
+                }))
+              }
+              className="mt-3 w-full accent-indigo-500"
+            />
+            <div className="mt-1 flex justify-between text-[11px] text-slate-500">
+              <span>25% (Quiet)</span>
+              <span>100% (Full)</span>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-slate-300">
+              <label htmlFor="guardrails-ram-slider">RAM Cap</label>
+              <span className="font-mono text-indigo-300">{guardrails.max_ram_percent}%</span>
+            </div>
+            <input
+              id="guardrails-ram-slider"
+              type="range"
+              min={25}
+              max={90}
+              step={5}
+              value={guardrails.max_ram_percent ?? 70}
+              onChange={(e) =>
+                setGuardrails((prev) => ({
+                  ...prev,
+                  max_ram_percent: Number(e.target.value),
+                }))
+              }
+              className="mt-3 w-full accent-indigo-500"
+            />
+            <div className="mt-1 flex justify-between text-[11px] text-slate-500">
+              <span>25%</span>
+              <span>90% Max</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+          <label className="flex cursor-pointer items-center gap-3 text-sm text-slate-200">
+            <input
+              type="checkbox"
+              checked={Boolean(guardrails.pause_when_active)}
+              onChange={(e) =>
+                setGuardrails((prev) => ({
+                  ...prev,
+                  pause_when_active: e.target.checked,
+                }))
+              }
+              className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
+            />
+            <span>Pause automatically while I&apos;m using this PC</span>
+          </label>
+
+          <div className="flex items-center gap-2">
+            <label htmlFor="guardrails-idle-wait" className="text-xs text-slate-400">
+              Resume after idle for
+            </label>
+            <select
+              id="guardrails-idle-wait"
+              disabled={!guardrails.pause_when_active}
+              value={guardrails.idle_threshold_seconds ?? 120}
+              onChange={(e) =>
+                setGuardrails((prev) => ({
+                  ...prev,
+                  idle_threshold_seconds: Number(e.target.value),
+                }))
+              }
+              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 disabled:opacity-50"
+            >
+              <option value={30}>30 seconds</option>
+              <option value={60}>1 minute</option>
+              <option value={120}>2 minutes</option>
+              <option value={300}>5 minutes</option>
+              <option value={900}>15 minutes</option>
+              <option value={1800}>30 minutes</option>
+            </select>
+
+            <button
+              type="button"
+              data-testid="save-guardrails-btn"
+              disabled={savingGuardrails}
+              onClick={() =>
+                void persistGuardrails(guardrails, "Worker safety guardrails updated.")
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>Save Guardrails</span>
+            </button>
+          </div>
+        </div>
+      </section>
 
       {/* Tool Paths */}
       <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
