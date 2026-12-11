@@ -24,6 +24,10 @@ export type ToolSettingUpdateRequest = components["schemas"]["ToolSettingUpdateR
 export type WorkerGuardrails = components["schemas"]["WorkerGuardrails"];
 export type GuardrailsStateResponse = components["schemas"]["GuardrailsStateResponse"];
 export type TransferProgressSnapshot = components["schemas"]["TransferProgressSnapshot"];
+export type DiagnosticExportRequest = components["schemas"]["DiagnosticExportRequest"];
+export type DiagnosticExportResponse = components["schemas"]["DiagnosticExportResponse"];
+export type RelaySettingResponse = components["schemas"]["RelaySettingResponse"];
+export type RelaySettingUpdateRequest = components["schemas"]["RelaySettingUpdateRequest"];
 export type UIShutdownResponse = components["schemas"]["UIShutdownResponse"];
 export type UIEvent = components["schemas"]["UIEvent"];
 
@@ -31,8 +35,16 @@ export interface MeshStatus {
   enabled: boolean;
   node_id: string | null;
   relay_connected: boolean;
+  relay_url?: string | null;
   active_tunnels: number;
   transport_mode: "direct" | "relay" | "lan";
+}
+
+export interface AppUpdateCheckResult {
+  configured: boolean;
+  update_available: boolean;
+  version: string | null;
+  message: string;
 }
 
 export interface MeshInviteResponse {
@@ -227,6 +239,18 @@ export const aidarApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getRelayUrl: (): Promise<RelaySettingResponse> =>
+    apiRequest("/api/v1/ui/settings/relay"),
+  setRelayUrl: (payload: RelaySettingUpdateRequest): Promise<RelaySettingResponse> =>
+    apiRequest("/api/v1/ui/settings/relay", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  exportDiagnostics: (payload?: DiagnosticExportRequest): Promise<DiagnosticExportResponse> =>
+    apiRequest("/api/v1/ui/diagnostics/export", {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
   shutdown: (): Promise<UIShutdownResponse> =>
     apiRequest("/api/v1/ui/shutdown", {
       method: "POST",
@@ -239,6 +263,7 @@ export async function getMeshStatus(): Promise<MeshStatus> {
       enabled: false,
       node_id: null,
       relay_connected: false,
+      relay_url: null,
       active_tunnels: 0,
       transport_mode: "lan",
     };
@@ -248,7 +273,8 @@ export async function getMeshStatus(): Promise<MeshStatus> {
 
 export async function createMeshInvite(
   pairingCode: string,
-  targetPort: number
+  targetPort: number,
+  relayUrl?: string | null
 ): Promise<MeshInviteResponse | null> {
   if (!isTauriRuntime()) {
     return null;
@@ -256,7 +282,20 @@ export async function createMeshInvite(
   return invoke<MeshInviteResponse>("create_mesh_invite", {
     pairingCode,
     targetPort,
+    relayUrl: relayUrl ?? null,
   });
+}
+
+export async function checkForAppUpdates(): Promise<AppUpdateCheckResult> {
+  if (!isTauriRuntime()) {
+    return {
+      configured: false,
+      update_available: false,
+      version: null,
+      message: "Updates not configured in dev build",
+    };
+  }
+  return invoke<AppUpdateCheckResult>("check_for_updates");
 }
 
 export async function connectMeshInvite(inviteTicket: string): Promise<MeshConnectResponse> {

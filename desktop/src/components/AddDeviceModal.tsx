@@ -20,8 +20,13 @@ export interface AddDeviceModalProps {
   open: boolean;
   onClose: () => void;
   onPaired?: () => void;
+  relayUrl?: string | null;
   pairNodeFn?: (payload: UIPairRequest) => Promise<UIPairResponse>;
-  createMeshInviteFn?: (code: string, targetPort: number) => Promise<MeshInviteResponse | null>;
+  createMeshInviteFn?: (
+    code: string,
+    targetPort: number,
+    relayUrl?: string | null
+  ) => Promise<MeshInviteResponse | null>;
   connectMeshInviteFn?: (ticket: string) => Promise<MeshConnectResponse>;
   defaultHostPort?: number;
 }
@@ -48,6 +53,7 @@ export function AddDeviceModal({
   open,
   onClose,
   onPaired,
+  relayUrl = null,
   pairNodeFn = aidarApi.pairNode,
   createMeshInviteFn = createMeshInvite,
   connectMeshInviteFn = connectMeshInvite,
@@ -90,7 +96,7 @@ export function AddDeviceModal({
       if (created?.code) {
         try {
           const targetPort = extractPortFromEndpoints(created.host_endpoints, defaultHostPort);
-          const invite = await createMeshInviteFn(created.code, targetPort);
+          const invite = await createMeshInviteFn(created.code, targetPort, relayUrl);
           if (invite && invite.invite_ticket) {
             setMeshInvite(invite);
           }
@@ -114,7 +120,7 @@ export function AddDeviceModal({
     } finally {
       setLoadingCode(false);
     }
-  }, [pairNodeFn, createMeshInviteFn, defaultHostPort]);
+  }, [pairNodeFn, createMeshInviteFn, defaultHostPort, relayUrl]);
 
   useEffect(() => {
     if (!open) return;

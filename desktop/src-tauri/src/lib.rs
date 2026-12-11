@@ -1,9 +1,11 @@
 mod mesh;
 mod sidecar;
 
+use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Manager, RunEvent, WindowEvent};
+use tauri_plugin_updater::UpdaterExt;
 
 use crate::mesh::{
     connect_mesh_invite, create_mesh_invite, disconnect_mesh_tunnel, get_mesh_status,
@@ -13,6 +15,55 @@ use crate::sidecar::{
     get_sidecar_connection, shutdown_sidecar, spawn_sidecar, toggle_worker_pause_http,
     SidecarState,
 };
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppUpdateCheckResult {
+    pub configured: bool,
+    pub update_available: bool,
+    pub version: Option<String>,
+    pub message: String,
+}
+
+#[tauri::command]
+async fn check_for_updates(app: tauri::AppHandle) -> Result<AppUpdateCheckResult, String> {
+    if !app.config().plugins.0.contains_key("updater") {
+        return Ok(AppUpdateCheckResult {
+            configured: false,
+            update_available: false,
+            version: None,
+            message: "Updates not configured in dev build".to_string(),
+        });
+    }
+
+    match app.updater() {
+        Ok(updater) => match updater.check().await {
+            Ok(Some(update)) => Ok(AppUpdateCheckResult {
+                configured: true,
+                update_available: true,
+                version: Some(update.version),
+                message: "A signed update is available.".to_string(),
+            }),
+            Ok(None) => Ok(AppUpdateCheckResult {
+                configured: true,
+                update_available: false,
+                version: None,
+                message: "You are on the latest version.".to_string(),
+            }),
+            Err(_) => Ok(AppUpdateCheckResult {
+                configured: true,
+                update_available: false,
+                version: None,
+                message: "Unable to reach update server right now.".to_string(),
+            }),
+        },
+        Err(_) => Ok(AppUpdateCheckResult {
+            configured: false,
+            update_available: false,
+            version: None,
+            message: "Updates not configured in dev build".to_string(),
+        }),
+    }
+}
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -24,7 +75,7 @@ fn show_main_window(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
@@ -35,9 +86,16 @@ pub fn run() {
             get_mesh_status,
             create_mesh_invite,
             connect_mesh_invite,
-            disconnect_mesh_tunnel
-        ])
+            disconnect_mesh_tunnel,
+            check_for_updates
+        ]);
+
+    let app = builder
         .setup(|app| {
+            if app.config().plugins.0.contains_key("updater") {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
+
             let handle = app.handle().clone();
             let proc = spawn_sidecar(&handle).map_err(|err| {
                 std::io::Error::other(format!("AIDAR sidecar startup error: {err}"))

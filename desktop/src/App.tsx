@@ -14,7 +14,7 @@ import {
 import { ActionableErrorBanner } from "./components/ActionableErrorBanner";
 import { AddDeviceModal } from "./components/AddDeviceModal";
 import { useAidarEvents } from "./hooks/useAidarEvents";
-import { pickLocalPath } from "./lib/tauriBridge";
+import { openFolderForPath, pickLocalPath } from "./lib/tauriBridge";
 import { DashboardView } from "./views/DashboardView";
 import { JobsView, type LiveJobItem } from "./views/JobsView";
 import { SettingsView } from "./views/SettingsView";
@@ -30,6 +30,8 @@ export function App() {
   const [jobs, setJobs] = useState<LiveJobItem[]>([]);
   const [connection, setConnection] = useState<SidecarConnection | null>(null);
   const [addDeviceOpen, setAddDeviceOpen] = useState(false);
+  const [onboardingResetSignal, setOnboardingResetSignal] = useState(0);
+  const [diagNotice, setDiagNotice] = useState<string | null>(null);
   const [globalError, setGlobalError] = useState<ActionableError | null>(null);
 
   const loadBootstrapAndCatalog = useCallback(async () => {
@@ -263,6 +265,11 @@ export function App() {
 
         <main className="flex-1 overflow-y-auto p-6">
           <div className="mx-auto max-w-6xl space-y-6">
+            {diagNotice && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
+                {diagNotice}
+              </div>
+            )}
             {globalError && (
               <ActionableErrorBanner
                 error={globalError}
@@ -273,6 +280,16 @@ export function App() {
                     void handleLocateTool(tool);
                   } else if (action.type === "RESTART_APP") {
                     void loadBootstrapAndCatalog();
+                  } else if (action.type === "EXPORT_DIAGNOSTICS") {
+                    void (async () => {
+                      try {
+                        const res = await aidarApi.exportDiagnostics();
+                        setDiagNotice(`Exported sanitized diagnostic bundle: ${res.filename}`);
+                        await openFolderForPath(res.zip_path);
+                      } catch {
+                        // Ignore secondary export error
+                      }
+                    })();
                   }
                 }}
                 onDismiss={() => setGlobalError(null)}
@@ -283,9 +300,12 @@ export function App() {
               <DashboardView
                 bootstrap={bootstrap}
                 workers={workers}
+                jobsCount={jobs.length}
+                onboardingResetSignal={onboardingResetSignal}
                 onRefresh={loadBootstrapAndCatalog}
                 onLocateTool={handleLocateTool}
                 onOpenAddDevice={() => setAddDeviceOpen(true)}
+                onStartFirstJob={() => setActiveTab("run")}
               />
             )}
 
@@ -329,6 +349,10 @@ export function App() {
                 wsConnected={wsConnected}
                 lastSeq={lastSeq}
                 onRefresh={loadBootstrapAndCatalog}
+                onShowOnboarding={() => {
+                  setOnboardingResetSignal((n) => n + 1);
+                  setActiveTab("cluster");
+                }}
               />
             )}
           </div>
@@ -339,6 +363,7 @@ export function App() {
         open={addDeviceOpen}
         onClose={() => setAddDeviceOpen(false)}
         onPaired={() => void loadBootstrapAndCatalog()}
+        relayUrl={bootstrap?.relay_url ?? null}
       />
     </div>
   );

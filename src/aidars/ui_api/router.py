@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from pydantic import BaseModel, Field
@@ -43,6 +43,11 @@ from aidars.ui_api.detector import (
     HostHardwareSummary,
     ToolDetector,
     ToolName,
+)
+from aidars.ui_api.diagnostics import (
+    DiagnosticExportResponse,
+    attach_ui_log_buffer,
+    export_diagnostic_bundle,
 )
 from aidars.ui_api.errors import (
     ActionableAPIError,
@@ -121,6 +126,19 @@ class BootstrapResponse(BaseModel):
     guardrails: WorkerGuardrails = Field(default_factory=WorkerGuardrails)
     worker_accepting_jobs: bool = True
     worker_status_reason: str = "ready"
+    relay_url: Optional[str] = None
+
+
+class RelaySettingUpdateRequest(BaseModel):
+    relay_url: Optional[str] = None
+
+
+class RelaySettingResponse(BaseModel):
+    relay_url: Optional[str] = None
+
+
+class DiagnosticExportRequest(BaseModel):
+    output_dir: Optional[str] = None
 
 
 class WANMissingChunksResponse(BaseModel):
@@ -242,6 +260,7 @@ class UIServiceState:
         self.detector = detector or ToolDetector()
         self.catalog = catalog or WorkloadCatalog()
         self.event_bus = event_bus or UIEventBus(buffer_size=100)
+        self.log_buffer = attach_ui_log_buffer()
         self.guardrails = GuardrailsManager(
             config_store=self.detector.config_store,
             event_bus=self.event_bus,
@@ -667,6 +686,7 @@ def create_ui_router(state: UIServiceState) -> APIRouter:
             guardrails=guard_status.guardrails,
             worker_accepting_jobs=guard_status.worker_accepting_jobs,
             worker_status_reason=guard_status.worker_status_reason,
+            relay_url=state.detector.config_store.get_relay_url(),
         )
 
     @router.get("/workloads/catalog", response_model=List[WorkloadSchema], summary="List dynamic workload form schemas")
@@ -929,6 +949,22 @@ def create_ui_router(state: UIServiceState) -> APIRouter:
     @router.post("/settings/guardrails", response_model=GuardrailsStateResponse, summary="Persist worker resource guardrails and broadcast updates")
     async def ui_set_guardrails(req: WorkerGuardrails) -> GuardrailsStateResponse:
         return state.guardrails.update_guardrails(req)
+
+    @router.get("/settings/relay", response_model=RelaySettingResponse, summary="Read configured cross-ISP relay URL")
+    async def ui_get_relay() -> RelaySettingResponse:
+        return RelaySettingResponse(relay_url=state.detector.config_store.get_relay_url())
+
+    @router.post("/settings/relay", response_model=RelaySettingResponse, summary="Save optional cross-ISP relay server URL")
+    async def ui_set_relay(req: RelaySettingUpdateRequest) -> RelaySettingResponse:
+        saved = state.detector.config_store.set_relay_url(req.relay_url)
+        return RelaySettingResponse(relay_url=saved)
+
+    @router.post("/diagnostics/export", response_model=DiagnosticExportResponse, summary="Export a secret-scrubbed diagnostic zip bundle")
+    async def ui_export_diagnostics(
+        req: Optional[DiagnosticExportRequest] = Body(default=None),
+    ) -> DiagnosticExportResponse:
+        target_dir = req.output_dir if req is not None else None
+        return export_diagnostic_bundle(state, output_dir=target_dir)
 
     @router.get("/cas/wan/{blob_sha256}/missing", response_model=WANMissingChunksResponse, summary="Query missing WAN CAS chunks for resumable upload")
     async def ui_wan_missing_chunks(

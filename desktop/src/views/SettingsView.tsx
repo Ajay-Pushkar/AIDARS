@@ -1,16 +1,35 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, FolderOpen, Pause, Play, Save, ShieldCheck } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Download,
+  FileArchive,
+  FolderOpen,
+  Globe,
+  Pause,
+  Play,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
 import {
   AidarActionableError,
   aidarApi,
+  checkForAppUpdates,
   type ActionableError,
+  type AppUpdateCheckResult,
   type BootstrapResponse,
+  type DiagnosticExportResponse,
   type GuardrailsStateResponse,
+  type RelaySettingResponse,
+  type RelaySettingUpdateRequest,
   type SidecarConnection,
   type WorkerGuardrails,
 } from "../api/client";
 import { ActionableErrorBanner } from "../components/ActionableErrorBanner";
-import { pickLocalPath } from "../lib/tauriBridge";
+import { clearOnboardingDismissed } from "../components/OnboardingWizard";
+import { openFolderForPath, pickLocalPath } from "../lib/tauriBridge";
 
 export interface SettingsViewProps {
   bootstrap: BootstrapResponse | null;
@@ -19,6 +38,10 @@ export interface SettingsViewProps {
   lastSeq: number;
   onRefresh: () => Promise<void> | void;
   updateGuardrailsFn?: (payload: WorkerGuardrails) => Promise<GuardrailsStateResponse>;
+  setRelayUrlFn?: (payload: RelaySettingUpdateRequest) => Promise<RelaySettingResponse>;
+  exportDiagnosticsFn?: () => Promise<DiagnosticExportResponse>;
+  checkUpdatesFn?: () => Promise<AppUpdateCheckResult>;
+  onShowOnboarding?: () => void;
 }
 
 const DEFAULT_GUARDRAILS: WorkerGuardrails = {
@@ -36,6 +59,10 @@ export function SettingsView({
   lastSeq,
   onRefresh,
   updateGuardrailsFn = aidarApi.updateGuardrails,
+  setRelayUrlFn = aidarApi.setRelayUrl,
+  exportDiagnosticsFn = () => aidarApi.exportDiagnostics(),
+  checkUpdatesFn = checkForAppUpdates,
+  onShowOnboarding,
 }: SettingsViewProps) {
   const [blenderPath, setBlenderPath] = useState(bootstrap?.tools?.blender?.executable_path ?? "");
   const [ffmpegPath, setFfmpegPath] = useState(bootstrap?.tools?.ffmpeg?.executable_path ?? "");
@@ -45,6 +72,12 @@ export function SettingsView({
     bootstrap?.guardrails ?? DEFAULT_GUARDRAILS
   );
   const [savingGuardrails, setSavingGuardrails] = useState(false);
+
+  const [relayUrl, setRelayUrl] = useState(bootstrap?.relay_url ?? "");
+  const [savingRelay, setSavingRelay] = useState(false);
+  const [exportingDiag, setExportingDiag] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
 
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [copiedDiag, setCopiedDiag] = useState(false);
@@ -56,6 +89,7 @@ export function SettingsView({
     if (bootstrap?.guardrails) {
       setGuardrails(bootstrap.guardrails);
     }
+    setRelayUrl(bootstrap?.relay_url ?? "");
   }, [bootstrap]);
 
   const saveTool = async (tool: "blender" | "ffmpeg", exePath: string) => {
@@ -114,6 +148,60 @@ export function SettingsView({
       next,
       nextPaused ? "Worker paused manually." : "Worker resumed and ready for jobs."
     );
+  };
+
+  const handleSaveRelay = async () => {
+    setSavingRelay(true);
+    setError(null);
+    setSavedMsg(null);
+    try {
+      const resp = await setRelayUrlFn({ relay_url: relayUrl.trim() || null });
+      setRelayUrl(resp.relay_url ?? "");
+      setSavedMsg(
+        resp.relay_url
+          ? `Saved relay server URL: ${resp.relay_url}`
+          : "Cleared custom relay server URL (direct QUIC + LAN mode)."
+      );
+      await onRefresh();
+    } catch (err) {
+      if (err instanceof AidarActionableError) {
+        setError(err.actionable);
+      }
+    } finally {
+      setSavingRelay(false);
+    }
+  };
+
+  const handleExportDiagnostics = async () => {
+    setExportingDiag(true);
+    setError(null);
+    setSavedMsg(null);
+    try {
+      const res = await exportDiagnosticsFn();
+      setSavedMsg(
+        `Exported sanitized diagnostic bundle: ${res.filename} (${Math.max(1, Math.round(res.size_bytes / 1024))} KB)`
+      );
+      await openFolderForPath(res.zip_path);
+    } catch (err) {
+      if (err instanceof AidarActionableError) {
+        setError(err.actionable);
+      }
+    } finally {
+      setExportingDiag(false);
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateMsg(null);
+    try {
+      const res = await checkUpdatesFn();
+      setUpdateMsg(res.message);
+    } catch {
+      setUpdateMsg("Updates not configured in dev build");
+    } finally {
+      setCheckingUpdate(false);
+    }
   };
 
   const handleCopyDiagnostics = async () => {
@@ -398,21 +486,60 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Sidecar Diagnostics */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-100">Local Sidecar Bridge</h2>
-          <button
-            type="button"
-            onClick={() => void handleCopyDiagnostics()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-          >
-            {copiedDiag ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copiedDiag ? "Copied Diagnostics" : "Copy Diagnostics"}</span>
-          </button>
+      {/* Sidecar Diagnostics & Relay */}
+      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-100">Diagnostics &amp; Cross-ISP Relay</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="export-diagnostics-btn"
+              disabled={exportingDiag}
+              onClick={() => void handleExportDiagnostics()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50"
+            >
+              <FileArchive className="h-3.5 w-3.5" />
+              <span>{exportingDiag ? "Exporting..." : "Export Diagnostic Bundle (.zip)"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyDiagnostics()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              {copiedDiag ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copiedDiag ? "Copied Diagnostics" : "Copy Diagnostics"}</span>
+            </button>
+          </div>
         </div>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+          <label htmlFor="settings-relay-url" className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+            <Globe className="h-3.5 w-3.5 text-indigo-400" />
+            <span>Relay Server URL (Optional for Cross-ISP CGNAT Fallback)</span>
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="settings-relay-url"
+              type="url"
+              value={relayUrl}
+              onChange={(e) => setRelayUrl(e.target.value)}
+              placeholder="wss://aidar-relay.fly.dev"
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              data-testid="save-relay-url-btn"
+              disabled={savingRelay}
+              onClick={() => void handleSaveRelay()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>Save Relay</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
             <span className="text-xs text-slate-500">Endpoint</span>
             <p className="mt-1 truncate font-mono text-xs text-slate-200">
@@ -437,6 +564,44 @@ export function SettingsView({
               {bootstrap?.coordinator_id || "--"}
             </p>
           </div>
+        </div>
+      </section>
+
+      {/* App Version, Updates & Getting Started Guide */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-100">
+            App Version v{bootstrap?.app_version || "0.5.0"} &amp; Updates
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-400">
+            {updateMsg || "Check for signed AIDAR Desktop updates or reopen the getting started checklist."}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="show-onboarding-btn"
+            onClick={() => {
+              clearOnboardingDismissed();
+              onShowOnboarding?.();
+              setSavedMsg("Getting Started guide restored on the Cluster tab.");
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-indigo-300" />
+            <span>Show Getting Started Guide</span>
+          </button>
+          <button
+            type="button"
+            data-testid="check-updates-btn"
+            disabled={checkingUpdate}
+            onClick={() => void handleCheckUpdates()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            {checkingUpdate ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+            <span>Check for Updates</span>
+          </button>
         </div>
       </section>
     </div>

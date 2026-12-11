@@ -1,13 +1,17 @@
 import { Cpu, HardDrive, Laptop, MemoryStick, Plus, RefreshCw, Wrench } from "lucide-react";
 import type { BootstrapResponse, DetectedToolInfo, WorkerNodeSummary } from "../api/client";
+import { OnboardingWizard } from "../components/OnboardingWizard";
 import { formatBytes } from "../lib/format";
 
 export interface DashboardViewProps {
   bootstrap: BootstrapResponse | null;
   workers: WorkerNodeSummary[];
+  jobsCount?: number;
+  onboardingResetSignal?: number;
   onRefresh: () => Promise<void> | void;
   onLocateTool: (tool: "blender" | "ffmpeg") => Promise<void> | void;
   onOpenAddDevice: () => void;
+  onStartFirstJob?: () => void;
 }
 
 function statusPillClass(status: string): string {
@@ -64,9 +68,12 @@ function ToolBadge({
 export function DashboardView({
   bootstrap,
   workers,
+  jobsCount = 0,
+  onboardingResetSignal = 0,
   onRefresh,
   onLocateTool,
   onOpenAddDevice,
+  onStartFirstJob = () => {},
 }: DashboardViewProps) {
   const hw = bootstrap?.host_hardware;
   const ramTotal = hw?.ram_total_bytes ?? 1;
@@ -89,6 +96,16 @@ export function DashboardView({
           <span>Refresh</span>
         </button>
       </div>
+
+      <OnboardingWizard
+        bootstrap={bootstrap}
+        workersCount={workers.length}
+        jobsCount={jobsCount}
+        resetSignal={onboardingResetSignal}
+        onLocateTool={onLocateTool}
+        onOpenAddDevice={onOpenAddDevice}
+        onStartFirstJob={onStartFirstJob}
+      />
 
       {/* This PC Card */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5 shadow-sm">

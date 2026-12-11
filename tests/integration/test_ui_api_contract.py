@@ -445,3 +445,48 @@ def test_wan_cas_chunk_http_resumable_roundtrip(tmp_path: Path) -> None:
         assert cas.has_asset(manifest.blob_sha256)
         assert cas.get_asset_path(manifest.blob_sha256).read_bytes() == blob  # type: ignore[union-attr]
 
+
+def test_diagnostics_export_and_relay_setting_roundtrip(tmp_path: Path) -> None:
+    import zipfile
+
+    cfg_path = tmp_path / "ui_cfg.json"
+    state = UIServiceState(
+        cas_adapter=LocalCASAdapter(cas_dir=tmp_path / "cas"),
+        detector=ToolDetector(config_store=UIConfigStore(config_path=cfg_path)),
+        ui_mode="desktop",
+        session_token="phase4-diag-token-secret-xyz",
+    )
+    app = create_ui_api_app(state=state, start_background_tasks=False)
+    headers = {"Authorization": "Bearer phase4-diag-token-secret-xyz"}
+
+    with TestClient(app) as client:
+        r_set = client.post(
+            "/api/v1/ui/settings/relay",
+            headers=headers,
+            json={"relay_url": "wss://relay.aidar.example:8080/"},
+        )
+        assert r_set.status_code == 200
+        assert r_set.json()["relay_url"] == "wss://relay.aidar.example:8080"
+
+        r_boot = client.get("/api/v1/ui/bootstrap", headers=headers)
+        assert r_boot.status_code == 200
+        assert r_boot.json()["relay_url"] == "wss://relay.aidar.example:8080"
+
+        export_dir = tmp_path / "diag_out"
+        r_diag = client.post(
+            "/api/v1/ui/diagnostics/export",
+            headers=headers,
+            json={"output_dir": str(export_dir)},
+        )
+        assert r_diag.status_code == 200
+        diag_json = r_diag.json()
+        zip_path = Path(diag_json["zip_path"])
+        assert zip_path.exists()
+        assert diag_json["size_bytes"] > 0
+
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for name in zf.namelist():
+                raw = zf.read(name).decode("utf-8")
+                assert "phase4-diag-token-secret-xyz" not in raw
+
+

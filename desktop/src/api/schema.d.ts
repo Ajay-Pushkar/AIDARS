@@ -72,6 +72,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ui/diagnostics/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Export a secret-scrubbed diagnostic zip bundle */
+        post: operations["ui_export_diagnostics_api_v1_ui_diagnostics_export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ui/jobs": {
         parameters: {
             query?: never;
@@ -152,6 +169,24 @@ export interface paths {
         put?: never;
         /** Persist worker resource guardrails and broadcast updates */
         post: operations["ui_set_guardrails_api_v1_ui_settings_guardrails_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ui/settings/relay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read configured cross-ISP relay URL */
+        get: operations["ui_get_relay_api_v1_ui_settings_relay_get"];
+        put?: never;
+        /** Save optional cross-ISP relay server URL */
+        post: operations["ui_set_relay_api_v1_ui_settings_relay_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -246,6 +281,8 @@ export interface components {
             host_hardware: components["schemas"]["HostHardwareSummary"];
             /** Latest Event Seq */
             latest_event_seq: number;
+            /** Relay Url */
+            relay_url?: string | null;
             /** Tools */
             tools: {
                 [key: string]: components["schemas"]["DetectedToolInfo"];
@@ -290,6 +327,25 @@ export interface components {
             tool: "blender" | "ffmpeg";
             /** Version */
             version?: string | null;
+        };
+        /** DiagnosticExportRequest */
+        DiagnosticExportRequest: {
+            /** Output Dir */
+            output_dir?: string | null;
+        };
+        /**
+         * DiagnosticExportResponse
+         * @description Metadata returned by POST /api/v1/ui/diagnostics/export.
+         */
+        DiagnosticExportResponse: {
+            /** Filename */
+            filename: string;
+            /** Included Files */
+            included_files?: string[];
+            /** Size Bytes */
+            size_bytes: number;
+            /** Zip Path */
+            zip_path: string;
         };
         /**
          * ErrorAction
@@ -475,6 +531,16 @@ export interface components {
              * @default false
              */
             used: boolean;
+        };
+        /** RelaySettingResponse */
+        RelaySettingResponse: {
+            /** Relay Url */
+            relay_url?: string | null;
+        };
+        /** RelaySettingUpdateRequest */
+        RelaySettingUpdateRequest: {
+            /** Relay Url */
+            relay_url?: string | null;
         };
         /**
          * SelectOption
@@ -1139,6 +1205,86 @@ export interface operations {
             };
         };
     };
+    ui_export_diagnostics_api_v1_ui_diagnostics_export_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DiagnosticExportRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticExportResponse"];
+                };
+            };
+            /** @description Invalid input or pairing request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Unauthorized desktop session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Job or workload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Missing tool executable, low RAM, or validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Sanitized internal engine error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description No online workers or worker disconnected */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+        };
+    };
     ui_submit_job_api_v1_ui_jobs_post: {
         parameters: {
             query?: never;
@@ -1553,6 +1699,162 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GuardrailsStateResponse"];
+                };
+            };
+            /** @description Invalid input or pairing request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Unauthorized desktop session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Job or workload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Missing tool executable, low RAM, or validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Sanitized internal engine error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description No online workers or worker disconnected */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+        };
+    };
+    ui_get_relay_api_v1_ui_settings_relay_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelaySettingResponse"];
+                };
+            };
+            /** @description Invalid input or pairing request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Unauthorized desktop session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Job or workload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Missing tool executable, low RAM, or validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Sanitized internal engine error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description No online workers or worker disconnected */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+        };
+    };
+    ui_set_relay_api_v1_ui_settings_relay_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RelaySettingUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelaySettingResponse"];
                 };
             };
             /** @description Invalid input or pairing request */

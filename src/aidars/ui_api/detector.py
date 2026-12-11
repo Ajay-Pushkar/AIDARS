@@ -116,6 +116,35 @@ class UIConfigStore:
         data["guardrails"] = dict(guardrails)
         return self.save(data)
 
+    def get_relay_url(self) -> Optional[str]:
+        raw = self.load().get("relay_url")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+        env_url = os.environ.get("AIDAR_RELAY_URL", "").strip()
+        return env_url or None
+
+    def set_relay_url(self, relay_url: Optional[str]) -> Optional[str]:
+        cleaned = (relay_url or "").strip()
+        if cleaned:
+            lower = cleaned.lower()
+            if not (
+                lower.startswith("ws://")
+                or lower.startswith("wss://")
+                or lower.startswith("http://")
+                or lower.startswith("https://")
+            ):
+                raise invalid_input_file_error(
+                    "Relay URL must start with wss://, ws://, https://, or http://.",
+                    field="relay_url",
+                )
+        data = self.load()
+        if cleaned:
+            data["relay_url"] = cleaned.rstrip("/")
+        else:
+            data.pop("relay_url", None)
+        self.save(data)
+        return data.get("relay_url")
+
 
 def validate_executable_path(raw_path: str, tool: str = "executable") -> str:
     """Validate that a user-submitted executable path points to an actual runnable file."""

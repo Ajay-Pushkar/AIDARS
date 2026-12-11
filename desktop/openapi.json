@@ -75,6 +75,17 @@
             "title": "Latest Event Seq",
             "type": "integer"
           },
+          "relay_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relay Url"
+          },
           "tools": {
             "additionalProperties": {
               "$ref": "#/components/schemas/DetectedToolInfo"
@@ -176,6 +187,55 @@
           "available"
         ],
         "title": "DetectedToolInfo",
+        "type": "object"
+      },
+      "DiagnosticExportRequest": {
+        "properties": {
+          "output_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Dir"
+          }
+        },
+        "title": "DiagnosticExportRequest",
+        "type": "object"
+      },
+      "DiagnosticExportResponse": {
+        "description": "Metadata returned by POST /api/v1/ui/diagnostics/export.",
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "included_files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Files",
+            "type": "array"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "zip_path": {
+            "title": "Zip Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "zip_path",
+          "filename",
+          "size_bytes"
+        ],
+        "title": "DiagnosticExportResponse",
         "type": "object"
       },
       "ErrorAction": {
@@ -612,6 +672,40 @@
           "handshake_nonce"
         ],
         "title": "PairingSession",
+        "type": "object"
+      },
+      "RelaySettingResponse": {
+        "properties": {
+          "relay_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relay Url"
+          }
+        },
+        "title": "RelaySettingResponse",
+        "type": "object"
+      },
+      "RelaySettingUpdateRequest": {
+        "properties": {
+          "relay_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relay Url"
+          }
+        },
+        "title": "RelaySettingUpdateRequest",
         "type": "object"
       },
       "SelectOption": {
@@ -1890,6 +1984,122 @@
         ]
       }
     },
+    "/api/v1/ui/diagnostics/export": {
+      "post": {
+        "operationId": "ui_export_diagnostics_api_v1_ui_diagnostics_export_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DiagnosticExportRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticExportResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Export a secret-scrubbed diagnostic zip bundle",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
     "/api/v1/ui/jobs": {
       "post": {
         "operationId": "ui_submit_job_api_v1_ui_jobs_post",
@@ -2525,6 +2735,212 @@
           }
         },
         "summary": "Persist worker resource guardrails and broadcast updates",
+        "tags": [
+          "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/settings/relay": {
+      "get": {
+        "operationId": "ui_get_relay_api_v1_ui_settings_relay_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelaySettingResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Read configured cross-ISP relay URL",
+        "tags": [
+          "Local UI API"
+        ]
+      },
+      "post": {
+        "operationId": "ui_set_relay_api_v1_ui_settings_relay_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RelaySettingUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelaySettingResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Save optional cross-ISP relay server URL",
         "tags": [
           "Local UI API"
         ]

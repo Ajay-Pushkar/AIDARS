@@ -1,4 +1,13 @@
-import { AlertTriangle, FolderSearch, PlusCircle, RefreshCw, SlidersHorizontal, Wrench, X } from "lucide-react";
+import {
+  AlertTriangle,
+  FileArchive,
+  FolderSearch,
+  PlusCircle,
+  RefreshCw,
+  SlidersHorizontal,
+  Wrench,
+  X,
+} from "lucide-react";
 import type { ActionableError, ErrorAction } from "../api/client";
 
 export interface ActionableErrorBannerProps {
@@ -20,6 +29,8 @@ function getActionIcon(type: ErrorAction["type"]) {
     case "RETRY_PAIRING":
     case "RESTART_APP":
       return <RefreshCw className="h-4 w-4" />;
+    case "EXPORT_DIAGNOSTICS":
+      return <FileArchive className="h-4 w-4" />;
     default:
       return null;
   }
