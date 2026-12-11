@@ -45,6 +45,74 @@ def build_tauri_env(mingw_bin: Optional[Path] = None) -> Dict[str, str]:
     return env
 
 
+def find_webview2_loader_dll(tauri_dir: Path = _TAURI_DIR) -> Optional[Path]:
+    """Locate x64 WebView2Loader.dll emitted by Cargo's webview2-com-sys build script."""
+    target_root = tauri_dir / "target"
+    search_patterns = (
+        target_root / "release" / "build" / "webview2-com-sys",
+        target_root / "debug" / "build" / "webview2-com-sys",
+    )
+    for build_base in search_patterns:
+        if build_base.is_dir():
+            matches = sorted(
+                build_base.glob("*/out/x64/WebView2Loader.dll"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for candidate in matches:
+                if candidate.is_file() and candidate.stat().st_size > 0:
+                    return candidate
+
+    for direct in (
+        target_root / "release" / "WebView2Loader.dll",
+        target_root / "debug" / "WebView2Loader.dll",
+    ):
+        if direct.is_file() and direct.stat().st_size > 0:
+            return direct
+    return None
+
+
+def stage_webview2_loader(
+    tauri_dir: Path = _TAURI_DIR,
+    tauri_env: Optional[Dict[str, str]] = None,
+    *,
+    allow_cargo_build: bool = True,
+) -> Path:
+    """Ensure x64/WebView2Loader.dll is copied to desktop/src-tauri/WebView2Loader.dll."""
+    dest = tauri_dir / "WebView2Loader.dll"
+    src = find_webview2_loader_dll(tauri_dir)
+
+    if src is None and allow_cargo_build:
+        env = tauri_env if tauri_env is not None else build_tauri_env(detect_llvm_mingw_bin())
+        cargo_exe = shutil.which("cargo") or "cargo"
+        subprocess.run(
+            [
+                cargo_exe,
+                f"+{_TARGET_RUST_TOOLCHAIN}",
+                "check",
+                "-p",
+                "webview2-com-sys",
+                "--manifest-path",
+                str(tauri_dir / "Cargo.toml"),
+            ],
+            cwd=str(tauri_dir),
+            env=env,
+            check=False,
+        )
+        src = find_webview2_loader_dll(tauri_dir)
+
+    if src is None or not src.is_file() or src.stat().st_size <= 0:
+        raise FileNotFoundError(
+            "x64/WebView2Loader.dll not found under Cargo webview2-com-sys build output or target/. "
+            "Cannot build standalone Windows installer without WebView2Loader.dll."
+        )
+
+    shutil.copy2(src, dest)
+    if not dest.is_file() or dest.stat().st_size <= 0:
+        raise RuntimeError(f"Failed to stage WebView2Loader.dll at {dest}")
+    return dest
+
+
 def collect_installer_artifacts(bundle_dir: Path = _BUNDLE_DIR) -> List[Path]:
     """Return built NSIS .exe and MSI installer files sorted by path."""
     if not bundle_dir.is_dir():
@@ -91,40 +159,54 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     gen_api_cmd = [npm, "run", "gen:api"]
     sidecar_cmd = [sys.executable, str(_REPO_ROOT / "scripts" / "build_sidecar.py")]
     tauri_build_cmd = [npm, "run", "tauri", "build"]
+    webview_src = find_webview2_loader_dll(_TAURI_DIR)
+    webview_dest = _TAURI_DIR / "WebView2Loader.dll"
 
     if args.dry_run:
         print("AIDAR Standalone Windows Installer Builder (--dry-run)")
-        print(f"  Desktop dir     : {_DESKTOP_DIR}")
-        print(f"  Rust toolchain  : {_TARGET_RUST_TOOLCHAIN}")
-        print(f"  llvm-mingw bin  : {mingw_bin or 'NOT FOUND ON HOST (will rely on system PATH)'}")
-        print(f"  Step 1 OpenAPI  : (cd {_DESKTOP_DIR} && {' '.join(gen_api_cmd)})")
-        print(f"  Step 2 Sidecar  : {subprocess.list2cmdline(sidecar_cmd)}")
+        print(f"  Desktop dir       : {_DESKTOP_DIR}")
+        print(f"  Rust toolchain    : {_TARGET_RUST_TOOLCHAIN}")
+        print(f"  llvm-mingw bin    : {mingw_bin or 'NOT FOUND ON HOST (will rely on system PATH)'}")
+        print(f"  WebView2Loader src: {webview_src or 'Not built yet (will compile webview2-com-sys)'}")
+        print(f"  WebView2Loader dst: {webview_dest} -> <AppRoot>/WebView2Loader.dll")
+        print(f"  Step 1 OpenAPI    : (cd {_DESKTOP_DIR} && {' '.join(gen_api_cmd)})")
+        print(f"  Step 2 Sidecar    : {subprocess.list2cmdline(sidecar_cmd)}")
         if not args.skip_tauri:
-            print(f"  Step 3 Tauri    : (cd {_DESKTOP_DIR} && {' '.join(tauri_build_cmd)})")
+            print(f"  Step 3 Pre-bundle : stage {webview_dest}")
+            print(f"  Step 4 Tauri      : (cd {_DESKTOP_DIR} && {' '.join(tauri_build_cmd)})")
         return 0
 
-    print("[1/3] Regenerating OpenAPI schema & TypeScript types...")
+    print("[1/4] Regenerating OpenAPI schema & TypeScript types...")
     p1 = subprocess.run(gen_api_cmd, cwd=str(_DESKTOP_DIR), check=False)
     if p1.returncode != 0:
         return p1.returncode
 
-    print("[2/3] Building PyInstaller sidecar bundle...")
+    print("[2/4] Building PyInstaller sidecar bundle...")
     p2 = subprocess.run(sidecar_cmd, cwd=str(_REPO_ROOT), check=False)
     if p2.returncode != 0:
         return p2.returncode
 
     if args.skip_tauri:
-        print("[3/3] Skipped Tauri build (--skip-tauri requested).")
+        print("[3/4] Skipped WebView2Loader staging & Tauri build (--skip-tauri requested).")
         return 0
 
     if mingw_bin is None and sys.platform == "win32":
         print("WARNING: llvm-mingw not auto-detected under %LOCALAPPDATA%\\llvm-mingw.", file=sys.stderr)
 
-    print(f"[3/3] Building standalone Windows installer ({_TARGET_RUST_TOOLCHAIN})...")
     tauri_env = build_tauri_env(mingw_bin)
-    p3 = subprocess.run(tauri_build_cmd, cwd=str(_DESKTOP_DIR), env=tauri_env, check=False)
-    if p3.returncode != 0:
-        return p3.returncode
+
+    print("[3/4] Staging x64 WebView2Loader.dll into desktop/src-tauri/WebView2Loader.dll...")
+    try:
+        staged = stage_webview2_loader(_TAURI_DIR, tauri_env, allow_cargo_build=True)
+        print(f"  Staged {staged} ({staged.stat().st_size:,} bytes)")
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"[4/4] Building standalone Windows installer ({_TARGET_RUST_TOOLCHAIN})...")
+    p4 = subprocess.run(tauri_build_cmd, cwd=str(_DESKTOP_DIR), env=tauri_env, check=False)
+    if p4.returncode != 0:
+        return p4.returncode
 
     artifacts = collect_installer_artifacts(_BUNDLE_DIR)
     if not artifacts:

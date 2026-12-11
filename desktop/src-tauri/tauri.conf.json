@@ -34,8 +34,14 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ],
-    "resources": [
-      "resources/sidecar"
-    ]
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    },
+    "resources": {
+      "WebView2Loader.dll": "WebView2Loader.dll",
+      "resources/sidecar": "resources/sidecar"
+    }
   }
 }
