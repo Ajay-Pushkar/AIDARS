@@ -1,18 +1,26 @@
 """6-digit single-use device pairing state machine for LAN and future Phase 3 mesh joins."""
 from __future__ import annotations
 
+from collections import deque
 import hmac
 import ipaddress
+import re
 import secrets
 import socket
 import threading
 import time
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Deque, Dict, List, Literal, Optional
 
 import psutil
 from pydantic import BaseModel, Field
 
-from aidars.ui_api.errors import pairing_code_expired_error, pairing_code_invalid_error
+from aidars.ui_api.errors import (
+    ActionableAPIError,
+    ActionableError,
+    ErrorAction,
+    pairing_code_expired_error,
+    pairing_code_invalid_error,
+)
 from aidars.ui_api.events import UIEventBus
 
 TransportMode = Literal["lan", "mesh"]
@@ -91,11 +99,15 @@ class PairingManager:
         *,
         worker_bootstrap_secret: Optional[str] = None,
         default_coordinator_port: int = 8000,
+        max_redeem_attempts_per_minute: int = 10,
     ) -> None:
         self._event_bus = event_bus
         self._worker_bootstrap_secret = worker_bootstrap_secret or secrets.token_urlsafe(24)
         self._default_port = int(default_coordinator_port)
         self._sessions: Dict[str, PairingSession] = {}
+        self._failed_attempts: Dict[str, Deque[float]] = {}
+        self._max_redeem_attempts = max(1, int(max_redeem_attempts_per_minute))
+        self._rate_window_seconds = 60.0
         self._lock = threading.RLock()
 
     def set_bootstrap_secret(self, secret: str) -> None:
@@ -161,22 +173,52 @@ class PairingManager:
             )
         return session
 
+    def _record_failed_attempt_locked(self, client_key: str, now: float) -> None:
+        bucket = self._failed_attempts.setdefault(client_key, deque())
+        bucket.append(now)
+
+    def _check_rate_limit_locked(self, client_key: str, now: float) -> None:
+        bucket = self._failed_attempts.get(client_key)
+        if not bucket:
+            return
+        cutoff = now - self._rate_window_seconds
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if not bucket:
+            self._failed_attempts.pop(client_key, None)
+            return
+        if len(bucket) >= self._max_redeem_attempts:
+            raise ActionableAPIError(
+                ActionableError(
+                    code="PAIRING_CODE_INVALID",
+                    title="Too many pairing attempts",
+                    message="Wait a minute before retrying or generate a fresh pairing code on the host PC.",
+                    recoverable=True,
+                    action=ErrorAction(type="RETRY_PAIRING", label="Try Again", payload={}),
+                ),
+                status_code=429,
+            )
+
     def redeem_pairing_code(
         self,
         code: str,
         worker_info: Optional[Dict[str, Any]] = None,
         *,
         now: Optional[float] = None,
+        client_key: str = "default",
     ) -> PairingRedeemResult:
         """Atomically validate and consume a 6-digit pairing code, returning scoped worker join credentials."""
-        cleaned = str(code or "").strip()
-        if len(cleaned) != 6 or not cleaned.isdigit():
-            raise pairing_code_invalid_error("Pairing code must be an exact 6-digit numeric code.")
-
         current_time = float(now if now is not None else time.time())
+        cleaned = re.sub(r"[\s-]+", "", str(code or ""))
         info = dict(worker_info or {})
 
         with self._lock:
+            self._check_rate_limit_locked(client_key, current_time)
+
+            if len(cleaned) != 6 or not cleaned.isdigit():
+                self._record_failed_attempt_locked(client_key, current_time)
+                raise pairing_code_invalid_error("Pairing code must be an exact 6-digit numeric code.")
+
             matched: Optional[PairingSession] = None
             for candidate_code, sess in self._sessions.items():
                 if hmac.compare_digest(candidate_code, cleaned):
@@ -184,15 +226,19 @@ class PairingManager:
                     break
 
             if matched is None:
+                self._record_failed_attempt_locked(client_key, current_time)
                 raise pairing_code_invalid_error("Pairing code is invalid or unknown.")
 
             if current_time > matched.expires_at:
+                self._record_failed_attempt_locked(client_key, current_time)
                 raise pairing_code_expired_error()
 
             if matched.used:
+                self._record_failed_attempt_locked(client_key, current_time)
                 raise pairing_code_invalid_error("Pairing code has already been redeemed.")
 
             matched.used = True
+            self._failed_attempts.pop(client_key, None)
             primary_url = matched.host_endpoints[0] if matched.host_endpoints else f"http://127.0.0.1:{self._default_port}"
             result = PairingRedeemResult(
                 paired=True,
@@ -217,5 +263,6 @@ class PairingManager:
         return result
 
     def get_session(self, code: str) -> Optional[PairingSession]:
+        cleaned = re.sub(r"[\s-]+", "", str(code or ""))
         with self._lock:
-            return self._sessions.get(code)
+            return self._sessions.get(cleaned)

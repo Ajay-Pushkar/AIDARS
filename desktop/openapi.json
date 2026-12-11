@@ -1017,6 +1017,24 @@
         "title": "UIJobSubmitResponse",
         "type": "object"
       },
+      "UIPairRedeemRequest": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "worker_info": {
+            "additionalProperties": true,
+            "title": "Worker Info",
+            "type": "object"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "UIPairRedeemRequest",
+        "type": "object"
+      },
       "UIPairRequest": {
         "properties": {
           "action": {
@@ -2531,6 +2549,97 @@
         "summary": "Create or redeem a 6-digit device pairing code",
         "tags": [
           "Local UI API"
+        ]
+      }
+    },
+    "/api/v1/ui/nodes/pair/redeem": {
+      "post": {
+        "operationId": "ui_pair_redeem_api_v1_ui_nodes_pair_redeem_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UIPairRedeemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UIPairResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Invalid input or pairing request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Unauthorized desktop session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Job or workload not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Missing tool executable, low RAM, or validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "Sanitized internal engine error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionableError"
+                }
+              }
+            },
+            "description": "No online workers or worker disconnected"
+          }
+        },
+        "summary": "Redeem a 6-digit pairing code from a remote peer (exempt from host UI session token)",
+        "tags": [
+          "Peer Pairing"
         ]
       }
     },

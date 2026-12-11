@@ -157,6 +157,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ui/nodes/pair/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Redeem a 6-digit pairing code from a remote peer (exempt from host UI session token) */
+        post: operations["ui_pair_redeem_api_v1_ui_nodes_pair_redeem_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ui/settings/guardrails": {
         parameters: {
             query?: never;
@@ -686,6 +703,15 @@ export interface components {
             workload_id: string;
             /** Workload Type */
             workload_type: string;
+        };
+        /** UIPairRedeemRequest */
+        UIPairRedeemRequest: {
+            /** Code */
+            code: string;
+            /** Worker Info */
+            worker_info?: {
+                [key: string]: unknown;
+            };
         };
         /** UIPairRequest */
         UIPairRequest: {
@@ -1533,6 +1559,84 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UIPairRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UIPairResponse"];
+                };
+            };
+            /** @description Invalid input or pairing request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Unauthorized desktop session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Job or workload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Missing tool executable, low RAM, or validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description Sanitized internal engine error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+            /** @description No online workers or worker disconnected */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionableError"];
+                };
+            };
+        };
+    };
+    ui_pair_redeem_api_v1_ui_nodes_pair_redeem_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UIPairRedeemRequest"];
             };
         };
         responses: {

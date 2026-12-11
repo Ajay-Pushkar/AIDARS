@@ -490,3 +490,95 @@ def test_diagnostics_export_and_relay_setting_roundtrip(tmp_path: Path) -> None:
                 assert "phase4-diag-token-secret-xyz" not in raw
 
 
+def test_two_separate_sidecars_pairing_end_to_end(tmp_path: Path) -> None:
+    """Spin up Host A and Worker B sidecars with distinct session tokens and pair end-to-end."""
+    host_token = "host-a-session-token-111111"
+    worker_token = "worker-b-session-token-999999"
+
+    def _spawn_sidecar(tag: str, tok: str) -> subprocess.Popen[str]:
+        env = os.environ.copy()
+        env[UI_SESSION_TOKEN_ENV] = tok
+        env["AIDAR_UI_CAS_DIR"] = str(tmp_path / f"{tag}_cas")
+        env["AIDAR_UI_CONFIG_PATH"] = str(tmp_path / f"{tag}_cfg.json")
+        return subprocess.Popen(
+            [sys.executable, "-m", "aidars.ui_api.sidecar", "--ui-port", "0", "--ui-mode", "desktop"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    proc_a = _spawn_sidecar("host_a", host_token)
+    proc_b = _spawn_sidecar("worker_b", worker_token)
+    try:
+        assert proc_a.stdout is not None and proc_b.stdout is not None
+        hs_a = json.loads(proc_a.stdout.readline())
+        hs_b = json.loads(proc_b.stdout.readline())
+        url_a = f"http://{hs_a['host']}:{hs_a['port']}"
+        url_b = f"http://{hs_b['host']}:{hs_b['port']}"
+
+        headers_a = {"Authorization": f"Bearer {host_token}"}
+        headers_b = {"Authorization": f"Bearer {worker_token}"}
+
+        # 1. Host A generates a 6-digit pairing code using Host A's private session token
+        r_create = httpx.post(
+            f"{url_a}/api/v1/ui/nodes/pair",
+            headers=headers_a,
+            json={"action": "create_code", "ttl_seconds": 300, "transport_mode": "lan"},
+            timeout=5.0,
+        )
+        assert r_create.status_code == 200, r_create.text
+        code = r_create.json()["session"]["code"]
+        assert len(code) == 6 and code.isdigit()
+
+        # 2. Worker B without host_url cannot silently pass Host A's code
+        r_missing_host = httpx.post(
+            f"{url_b}/api/v1/ui/nodes/pair",
+            headers=headers_b,
+            json={"action": "join_code", "code": code},
+            timeout=5.0,
+        )
+        assert r_missing_host.status_code == 400
+        assert r_missing_host.json()["code"] == "PAIRING_CODE_INVALID"
+
+        # 3. Worker B joins Host A via /nodes/pair -> {host_url}/nodes/pair/redeem (without Host A's token)
+        formatted_code = f"{code[:3]}-{code[3:]}"
+        r_join = httpx.post(
+            f"{url_b}/api/v1/ui/nodes/pair",
+            headers=headers_b,
+            json={
+                "action": "join_code",
+                "code": formatted_code,
+                "host_url": url_a,
+                "worker_info": {"worker_id": "alpha-worker-b", "hostname": "alpha-worker-b"},
+            },
+            timeout=10.0,
+        )
+        assert r_join.status_code == 200, r_join.text
+        redeemed = r_join.json()["redeemed"]
+        assert redeemed["paired"] is True
+        assert redeemed["worker_join_credential"]
+        assert redeemed["worker_join_credential"] != host_token
+        assert redeemed["worker_join_credential"] != worker_token
+
+        # 4. Host A's bootstrap node list immediately includes Worker B with hardware telemetry
+        r_boot = httpx.get(f"{url_a}/api/v1/ui/bootstrap", headers=headers_a, timeout=5.0)
+        assert r_boot.status_code == 200
+        workers = r_boot.json()["workers"]
+        matched = [w for w in workers if w["worker_id"] == "alpha-worker-b"]
+        assert len(matched) == 1, f"Expected alpha-worker-b in Host A workers: {workers}"
+        assert matched[0]["status"] == "active"
+        assert (matched[0]["cpu_cores_logical"] or 0) >= 1
+
+        # Clean shutdown of both sidecars
+        assert httpx.post(f"{url_a}/api/v1/ui/shutdown", headers=headers_a, timeout=5.0).status_code == 200
+        assert httpx.post(f"{url_b}/api/v1/ui/shutdown", headers=headers_b, timeout=5.0).status_code == 200
+        assert proc_a.wait(timeout=10.0) == 0
+        assert proc_b.wait(timeout=10.0) == 0
+    finally:
+        for proc in (proc_a, proc_b):
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5.0)
+
+

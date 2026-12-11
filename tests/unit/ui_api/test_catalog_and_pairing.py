@@ -85,3 +85,30 @@ def test_pairing_manager_6_digit_ttl_and_single_use_consumption() -> None:
 
     replayed = bus.replay_since(0)
     assert any(ev.type == "pairing.updated" and ev.payload.get("status") == "paired" for ev in replayed)
+
+
+def test_pairing_manager_normalizes_hyphens_whitespace_and_rate_limits() -> None:
+    pm = PairingManager(
+        worker_bootstrap_secret="sec-rl",
+        default_coordinator_port=8000,
+        max_redeem_attempts_per_minute=3,
+    )
+    sess = pm.create_pairing_session(ttl_seconds=300, now=5000.0)
+    formatted = f" {sess.code[:3]} - {sess.code[3:]} "
+    res = pm.redeem_pairing_code(formatted, {"worker_id": "w-clean"}, now=5005.0, client_key="10.0.0.2")
+    assert res.paired is True
+
+    # Trigger 3 consecutive failures from same client IP -> 4th attempt returns HTTP 429 rate-limit error
+    for offset in range(3):
+        with pytest.raises(ActionableAPIError) as exc:
+            pm.redeem_pairing_code("999999", now=5010.0 + offset, client_key="10.0.0.9")
+        assert exc.value.status_code == 400
+
+    with pytest.raises(ActionableAPIError) as exc_rl:
+        pm.redeem_pairing_code("999999", now=5015.0, client_key="10.0.0.9")
+    assert exc_rl.value.status_code == 429
+
+    # Different client IP is unaffected
+    sess2 = pm.create_pairing_session(ttl_seconds=300, now=5015.0)
+    res2 = pm.redeem_pairing_code(sess2.code, now=5016.0, client_key="10.0.0.10")
+    assert res2.paired is True

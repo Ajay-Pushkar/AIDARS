@@ -76,7 +76,8 @@ export function AddDeviceModal({
 
   const trimmedJoin = joinInput.trim();
   const isRemoteInvite = trimmedJoin.toLowerCase().startsWith("aidar://pair/");
-  const isSixDigitCode = /^\d{6}$/.test(trimmedJoin);
+  const normalizedJoinCode = isRemoteInvite ? trimmedJoin : trimmedJoin.replace(/[\s-]+/g, "");
+  const isSixDigitCode = !isRemoteInvite && /^\d{6}$/.test(normalizedJoinCode);
 
   const generateHostCode = useCallback(async () => {
     setLoadingCode(true);
@@ -170,26 +171,26 @@ export function AddDeviceModal({
 
     try {
       if (isRemoteInvite) {
-        const meshResp = await connectMeshInviteFn(trimmedJoin);
+        const res = await connectMeshInviteFn(trimmedJoin);
         const resp = await pairNodeFn({
           action: "join_code",
-          code: meshResp.pairing_code,
-          host_url: meshResp.local_proxy_url,
-          transport_mode: meshResp.transport_mode === "lan" ? "lan" : "mesh",
+          code: res.pairing_code,
+          host_url: res.local_proxy_url,
+          transport_mode: res.transport_mode === "lan" ? "lan" : "mesh",
           ttl_seconds: 300,
           worker_info: {
             platform: "desktop",
-            peer_node_id: meshResp.peer_node_id,
-            tunnel_transport: meshResp.transport_mode,
+            peer_node_id: res.peer_node_id,
+            tunnel_transport: res.transport_mode,
           },
         });
         setRedeemed(resp.redeemed ?? null);
-        setConnectedTransport(meshResp.transport_mode);
+        setConnectedTransport(res.transport_mode);
         onPaired?.();
       } else {
         const resp = await pairNodeFn({
           action: "join_code",
-          code: trimmedJoin,
+          code: normalizedJoinCode,
           host_url: hostUrl.trim() || undefined,
           transport_mode: "lan",
           ttl_seconds: 300,
@@ -322,6 +323,25 @@ export function AddDeviceModal({
                     </div>
                     <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-400">
                       <span>Expires in {formatCountdown(session.expires_at, nowSeconds)}</span>
+                      {meshInvite && (
+                        <button
+                          type="button"
+                          data-testid="copy-remote-invite-btn"
+                          onClick={handleCopyInviteLink}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-400"
+                        >
+                          {copiedLink ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-200" />
+                          ) : (
+                            <Globe className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {copiedLink
+                              ? "Copied Invite Link!"
+                              : "Copy Remote Invite Link (Instant Pair)"}
+                          </span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={handleCopyCode}
@@ -330,21 +350,6 @@ export function AddDeviceModal({
                         {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                         <span>{copied ? "Copied" : "Copy Code"}</span>
                       </button>
-                      {meshInvite && (
-                        <button
-                          type="button"
-                          data-testid="copy-remote-invite-btn"
-                          onClick={handleCopyInviteLink}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/25"
-                        >
-                          {copiedLink ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-400" />
-                          ) : (
-                            <Globe className="h-3.5 w-3.5 text-indigo-300" />
-                          )}
-                          <span>{copiedLink ? "Copied Link" : "Copy Remote Invite Link"}</span>
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => void generateHostCode()}

@@ -637,7 +637,11 @@ async fn bridge_tcp_and_quic(
         let _ = send.finish();
         res
     };
-    let mesh_to_client = async { tokio::io::copy(&mut recv, &mut tcp_w).await };
+    let mesh_to_client = async {
+        let res = tokio::io::copy(&mut recv, &mut tcp_w).await;
+        let _ = tcp_w.shutdown().await;
+        res
+    };
     let _ = tokio::join!(client_to_mesh, mesh_to_client);
 }
 
@@ -831,12 +835,22 @@ impl MeshState {
             .map_err(|_| "Mesh state lock poisoned".to_string())?;
 
         if let Some(existing) = guard.tunnels.get(&ticket.node_id) {
-            return Ok(MeshConnectResponse {
-                local_proxy_url: format!("http://127.0.0.1:{}", existing.local_port),
-                peer_node_id: existing.peer_node_id.clone(),
-                pairing_code: ticket.code,
-                transport_mode: existing.transport_mode.clone(),
-            });
+            let alive = !existing.proxy_task.is_finished()
+                && match &existing.handle {
+                    TunnelHandle::Quic(conn) => conn.close_reason().is_none(),
+                    TunnelHandle::Relay => true,
+                };
+            if alive {
+                return Ok(MeshConnectResponse {
+                    local_proxy_url: format!("http://127.0.0.1:{}", existing.local_port),
+                    peer_node_id: existing.peer_node_id.clone(),
+                    pairing_code: ticket.code,
+                    transport_mode: existing.transport_mode.clone(),
+                });
+            }
+            if let Some(stale) = guard.tunnels.remove(&ticket.node_id) {
+                stale.proxy_task.abort();
+            }
         }
 
         let transport = self.ensure_transport_locked(&mut guard, None)?;

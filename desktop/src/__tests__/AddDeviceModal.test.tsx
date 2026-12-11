@@ -74,10 +74,10 @@ describe("AddDeviceModal", () => {
       "aidar://pair/mockBase64InviteTicket"
     );
 
-    // Switch to Join a Cluster (Worker) tab and redeem 6-digit code
+    // Switch to Join a Cluster (Worker) tab and redeem hyphen/space-formatted 6-digit code
     await user.click(screen.getByRole("button", { name: /Join a Cluster/i }));
     const codeInput = screen.getByLabelText(/6-Digit Pairing Code/i);
-    await user.type(codeInput, "042819");
+    await user.type(codeInput, "042-819 ");
     await user.click(screen.getByRole("button", { name: /^Join Cluster$/i }));
 
     await waitFor(() => {

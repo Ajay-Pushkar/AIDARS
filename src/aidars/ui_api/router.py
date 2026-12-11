@@ -5,10 +5,12 @@ import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import hmac
+import ipaddress
 import logging
 import mimetypes
 import os
 from pathlib import Path
+import re
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 
 import httpx
@@ -29,7 +31,14 @@ from aidars.distributed.auth import BOOTSTRAP_SECRET_ENV_VAR, _hash_token
 from aidars.distributed.cas_adapter import LocalCASAdapter
 from aidars.distributed.coordinator import CoordinatorService
 from aidars.distributed.job_registry import JobState
-from aidars.distributed.models import WorkloadSpec, validate_sha256_hex
+from aidars.distributed.models import (
+    WorkerCapabilities,
+    WorkerInfo,
+    WorkerResourceProfile,
+    WorkerStatus,
+    WorkloadSpec,
+    validate_sha256_hex,
+)
 from aidars.distributed.worker import DistributedWorker
 from aidars.storage.wan_transfer import (
     CompressionCodec,
@@ -59,6 +68,7 @@ from aidars.ui_api.errors import (
     invalid_input_file_error,
     job_not_found_error,
     no_workers_online_error,
+    pairing_code_invalid_error,
     register_ui_error_handlers,
     unauthorized_session_error,
 )
@@ -216,6 +226,11 @@ class UIPairResponse(BaseModel):
     action: Literal["create_code", "join_code"]
     session: Optional[PairingSession] = None
     redeemed: Optional[PairingRedeemResult] = None
+
+
+class UIPairRedeemRequest(BaseModel):
+    code: str
+    worker_info: Dict[str, Any] = Field(default_factory=dict)
 
 
 class ToolSettingUpdateRequest(BaseModel):
@@ -657,6 +672,128 @@ def _build_job_summaries(coordinator: CoordinatorService) -> List[JobSummary]:
 # ============================================================================
 
 
+def _build_local_worker_join_info(state: UIServiceState, base_info: Dict[str, Any]) -> Dict[str, Any]:
+    """Enrich outbound join_code metadata with this worker's live hardware telemetry."""
+    enriched = dict(base_info or {})
+    try:
+        hw = state.detector.detect_host_hardware()
+        enriched.setdefault("hostname", hw.hostname)
+        enriched.setdefault("worker_id", hw.hostname or f"node-{state.coordinator.coordinator_id}")
+        enriched.setdefault("cpu_cores_logical", hw.cpu_cores_logical)
+        enriched.setdefault("cpu_cores_physical", hw.cpu_cores_physical)
+        enriched.setdefault("cpu_freq_mhz", hw.cpu_freq_mhz)
+        enriched.setdefault("cpu_utilization_percent", hw.cpu_utilization_percent)
+        enriched.setdefault("ram_total_bytes", hw.ram_total_bytes)
+        enriched.setdefault("ram_available_bytes", hw.ram_available_bytes)
+        enriched.setdefault("gpu_available", hw.gpu_available)
+        enriched.setdefault("gpu_device_name", hw.gpu_device_name)
+    except Exception:
+        enriched.setdefault("worker_id", f"node-{state.coordinator.coordinator_id}")
+    if state.local_worker is not None:
+        enriched.setdefault("port", getattr(state.local_worker, "port", 8000) or 8000)
+    return enriched
+
+
+def _register_redeemed_worker(
+    state: UIServiceState,
+    redeemed: PairingRedeemResult,
+    *,
+    client_ip: str = "127.0.0.1",
+) -> WorkerInfo:
+    """Register a newly paired remote peer in Host coordinator registry and emit node.telemetry."""
+    info = dict(redeemed.worker_info or {})
+    raw_id = str(info.get("worker_id") or info.get("hostname") or f"peer-{redeemed.handshake_nonce[:8]}")
+    worker_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw_id).strip("-")[:120] or f"peer-{redeemed.handshake_nonce[:8]}"
+    hostname = str(info.get("hostname") or worker_id)
+    raw_ip = str(info.get("ip_address") or client_ip or "127.0.0.1").strip() or "127.0.0.1"
+    try:
+        ipaddress.ip_address(raw_ip)
+        ip_address = raw_ip
+    except ValueError:
+        ip_address = "127.0.0.1"
+    try:
+        port = max(1, min(65535, int(info.get("port") or 8000)))
+    except (TypeError, ValueError):
+        port = 8000
+    endpoint_url = str(info.get("endpoint_url") or f"http://{ip_address}:{port}")
+
+    ram_total = int(info.get("ram_total_bytes") or 0)
+    ram_avail = int(info.get("ram_available_bytes") or ram_total)
+    cpus_logical = max(1, int(info.get("cpu_cores_logical") or 4))
+    cpus_physical = max(1, int(info.get("cpu_cores_physical") or max(1, cpus_logical // 2)))
+    cpu_freq = max(100.0, float(info.get("cpu_freq_mhz") or 3000.0))
+    cpu_util = max(0.0, min(100.0, float(info.get("cpu_utilization_percent") or 0.0)))
+    gpu_avail = bool(info.get("gpu_available", False))
+    gpu_name = str(info["gpu_device_name"]) if info.get("gpu_device_name") else None
+
+    profile = WorkerResourceProfile(
+        worker_id=worker_id,
+        endpoint_url=endpoint_url,
+        ip_address=ip_address,
+        cpu_cores_total=cpus_logical,
+        cpu_cores_logical=cpus_logical,
+        cpu_cores_physical=cpus_physical,
+        cpu_freq_mhz=cpu_freq,
+        cpu_utilization_percent=cpu_util,
+        ram_total_bytes=ram_total,
+        ram_available_bytes=ram_avail,
+        has_gpu=gpu_avail,
+        gpu_device_name=gpu_name,
+        can_execute_workloads=True,
+    )
+    node_info = WorkerInfo(
+        worker_id=worker_id,
+        endpoint_url=endpoint_url,
+        ip_address=ip_address,
+        port=port,
+        hostname=hostname,
+        status=WorkerStatus.ACTIVE,
+        capabilities=WorkerCapabilities(),
+        resource_profile=profile,
+        tags={"transport_mode": redeemed.transport_mode},
+        can_execute_workloads=True,
+    )
+    registered = state.coordinator.registry.register_worker(node_info)
+    state.event_bus.publish(
+        "node.telemetry",
+        {
+            "worker_id": registered.worker_id,
+            "hostname": registered.hostname,
+            "ip_address": registered.ip_address,
+            "status": registered.status.value,
+            "cpu_cores_logical": cpus_logical,
+            "ram_available_bytes": ram_avail,
+        },
+    )
+    return registered
+
+
+def create_peer_pairing_router(state: UIServiceState) -> APIRouter:
+    """Create the unauthenticated peer pairing redemption router (secured by 6-digit code + TTL + rate limit)."""
+    peer_router = APIRouter(
+        prefix="/api/v1/ui",
+        tags=["Peer Pairing"],
+        responses=UI_OPENAPI_RESPONSES,
+    )
+
+    @peer_router.post(
+        "/nodes/pair/redeem",
+        response_model=UIPairResponse,
+        summary="Redeem a 6-digit pairing code from a remote peer (exempt from host UI session token)",
+    )
+    async def ui_pair_redeem(req: UIPairRedeemRequest, request: Request) -> UIPairResponse:
+        client_ip = (request.client.host if request.client else None) or "127.0.0.1"
+        redeemed = state.pairing.redeem_pairing_code(
+            req.code,
+            worker_info=req.worker_info,
+            client_key=client_ip,
+        )
+        _register_redeemed_worker(state, redeemed, client_ip=client_ip)
+        return UIPairResponse(action="join_code", redeemed=redeemed)
+
+    return peer_router
+
+
 def create_ui_router(state: UIServiceState) -> APIRouter:
     """Create the 9-route /api/v1/ui FastAPI router bound to `UIServiceState`."""
 
@@ -895,7 +1032,7 @@ def create_ui_router(state: UIServiceState) -> APIRouter:
         return UIJobArtifactsResponse(job_id=job_id, artifacts=ordered, total=len(ordered))
 
     @router.post("/nodes/pair", response_model=UIPairResponse, summary="Create or redeem a 6-digit device pairing code")
-    async def ui_pair_node(req: UIPairRequest) -> UIPairResponse:
+    async def ui_pair_node(req: UIPairRequest, request: Request) -> UIPairResponse:
         if req.action == "create_code":
             session = state.pairing.create_pairing_session(
                 ttl_seconds=req.ttl_seconds,
@@ -905,19 +1042,21 @@ def create_ui_router(state: UIServiceState) -> APIRouter:
             )
             return UIPairResponse(action="create_code", session=session)
 
-        if not req.code:
+        cleaned_code = re.sub(r"[\s-]+", "", str(req.code or ""))
+        if not cleaned_code:
             raise invalid_input_file_error("A 6-digit pairing 'code' is required for join_code.", field="code")
+
+        enriched_worker_info = _build_local_worker_join_info(state, req.worker_info)
 
         if req.host_url:
             target = req.host_url.rstrip("/")
             try:
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     resp = await client.post(
-                        f"{target}/api/v1/ui/nodes/pair",
+                        f"{target}/api/v1/ui/nodes/pair/redeem",
                         json={
-                            "action": "join_code",
-                            "code": req.code,
-                            "worker_info": req.worker_info,
+                            "code": cleaned_code,
+                            "worker_info": enriched_worker_info,
                         },
                     )
             except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError):
@@ -935,7 +1074,20 @@ def create_ui_router(state: UIServiceState) -> APIRouter:
             data = resp.json()
             return UIPairResponse.model_validate(data)
 
-        redeemed = state.pairing.redeem_pairing_code(req.code, worker_info=req.worker_info)
+        # Without host_url, only allow local redemption when the code actually belongs to this host session;
+        # otherwise instruct the user to supply the host invite link or Host Address.
+        if state.pairing.get_session(cleaned_code) is None:
+            raise pairing_code_invalid_error(
+                "Pairing code was not found on this PC. Paste the Host's aidar://pair/... invite link or enter the Host Address to join another PC."
+            )
+
+        client_ip = (request.client.host if request.client else None) or "127.0.0.1"
+        redeemed = state.pairing.redeem_pairing_code(
+            cleaned_code,
+            worker_info=enriched_worker_info,
+            client_key=client_ip,
+        )
+        _register_redeemed_worker(state, redeemed, client_ip=client_ip)
         return UIPairResponse(action="join_code", redeemed=redeemed)
 
     @router.post("/settings/tools", response_model=DetectedToolInfo, summary="Validate and save an external tool executable path")
@@ -1145,6 +1297,7 @@ def create_ui_api_app(
     )
 
     register_ui_error_handlers(app, ui_prefix="/api/v1/ui", standalone=True)
+    app.include_router(create_peer_pairing_router(resolved_state))
     app.include_router(create_ui_router(resolved_state))
     _register_ui_websocket_route(app, resolved_state)
 
