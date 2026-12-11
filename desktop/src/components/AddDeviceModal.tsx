@@ -203,22 +203,34 @@ export function AddDeviceModal({
     } catch (err) {
       if (err instanceof AidarActionableError) {
         setError(err.actionable);
-      } else if (err instanceof Error && isRemoteInvite) {
-        setError({
-          code: "HOST_UNREACHABLE",
-          title: "Couldn't reach host PC via remote invite",
-          message: err.message || "Make sure AIDAR is open on the host PC and double-check the invite link.",
-          recoverable: true,
-          action: { type: "RETRY_PAIRING", label: "Try Again", payload: {} },
-        });
       } else {
-        setError({
-          code: "PAIRING_CODE_INVALID",
-          title: "Pairing failed",
-          message: "Could not join the cluster with that pairing code or invite link.",
-          recoverable: true,
-          action: { type: "RETRY_PAIRING", label: "Check Code", payload: {} },
-        });
+        const underlying =
+          typeof err === "string"
+            ? err.trim()
+            : err instanceof Error
+              ? err.message.trim()
+              : String(err ?? "").trim();
+        if (isRemoteInvite) {
+          setError({
+            code: "HOST_UNREACHABLE",
+            title: "Couldn't reach host PC via remote invite",
+            message:
+              underlying ||
+              "Make sure AIDAR is open on the host PC and double-check the invite link.",
+            recoverable: true,
+            action: { type: "RETRY_PAIRING", label: "Try Again", payload: {} },
+          });
+        } else {
+          setError({
+            code: "PAIRING_CODE_INVALID",
+            title: "Pairing failed",
+            message:
+              underlying ||
+              "Could not join the cluster with that pairing code or invite link.",
+            recoverable: true,
+            action: { type: "RETRY_PAIRING", label: "Check Code", payload: {} },
+          });
+        }
       }
     } finally {
       setJoining(false);

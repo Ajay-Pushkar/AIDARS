@@ -199,4 +199,37 @@ describe("AddDeviceModal", () => {
 
     expect(await screen.findByText(/Couldn't reach host PC/i)).toBeInTheDocument();
   });
+
+  it("surfaces exact Tauri string rejection message when connectMeshInvite fails", async () => {
+    const user = userEvent.setup();
+    const pairNodeFn = vi.fn(async (): Promise<UIPairResponse> => ({
+      action: "create_code",
+      session: null,
+      redeemed: null,
+    }));
+    const connectMeshInviteFn = vi.fn(async () => {
+      throw "192.168.1.42:55110: timed out after 2500ms waiting for QUIC handshake";
+    });
+
+    render(
+      <AddDeviceModal
+        open={true}
+        onClose={vi.fn()}
+        pairNodeFn={pairNodeFn}
+        createMeshInviteFn={async () => null}
+        connectMeshInviteFn={connectMeshInviteFn}
+      />
+    );
+
+    await user.click(screen.getByRole("button", { name: /Join a Cluster/i }));
+    await user.type(
+      screen.getByLabelText(/6-Digit Pairing Code or Remote Invite Link/i),
+      "aidar://pair/mockFailingTicket"
+    );
+    await user.click(screen.getByRole("button", { name: /^Join Cluster$/i }));
+
+    expect(
+      await screen.findByText(/192\.168\.1\.42:55110: timed out after 2500ms waiting for QUIC handshake/i)
+    ).toBeInTheDocument();
+  });
 });

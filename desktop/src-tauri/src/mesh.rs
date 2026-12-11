@@ -24,6 +24,7 @@ use tokio_tungstenite::tungstenite::Message;
 pub const AIDAR_MESH_ALPN: &[u8] = b"aidar/mesh/v1";
 pub const INVITE_PREFIX: &str = "aidar://pair/";
 const DEFAULT_INVITE_TTL_SECONDS: u64 = 300;
+const CLOCK_SKEW_GRACE_SECONDS: u64 = 60;
 const DIRECT_QUIC_TIMEOUT_MS: u64 = 2500;
 const RELAY_CONNECT_TIMEOUT_SECS: u64 = 10;
 const MESH_SNI_HOST: &str = "aidar.mesh.local";
@@ -154,7 +155,7 @@ pub fn decode_and_validate_invite_ticket(raw: &str, now_unix: u64) -> Result<Mes
     if ticket.code.len() != 6 || !ticket.code.chars().all(|c| c.is_ascii_digit()) {
         return Err("Invite link does not contain a valid 6-digit pairing code.".to_string());
     }
-    if ticket.expires_at <= now_unix {
+    if ticket.expires_at.saturating_add(CLOCK_SKEW_GRACE_SECONDS) <= now_unix {
         return Err("This remote invite link has expired. Ask the host for a new one.".to_string());
     }
     Ok(ticket)
@@ -229,7 +230,8 @@ impl ServerCertVerifier for PinnedNodeCertVerifier {
 }
 
 struct QuinnMeshTransport {
-    endpoint: Endpoint,
+    server_endpoint: Endpoint,
+    client_endpoint: Endpoint,
     node_id: String,
     relay_url: Mutex<Option<String>>,
     provider: Arc<rustls::crypto::CryptoProvider>,
@@ -263,11 +265,16 @@ impl QuinnMeshTransport {
         let quic_server = QuicServerConfig::try_from(server_crypto)
             .map_err(|e| format!("Failed creating QUIC server config: {e}"))?;
         let server_config = ServerConfig::with_crypto(Arc::new(quic_server));
-        let endpoint = Endpoint::server(server_config, bind_addr)
-            .map_err(|e| format!("Failed binding QUIC mesh endpoint: {e}"))?;
+        let server_endpoint = Endpoint::server(server_config, bind_addr)
+            .map_err(|e| format!("Failed binding QUIC mesh server endpoint on {bind_addr}: {e}"))?;
+
+        let client_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+        let client_endpoint = Endpoint::client(client_bind)
+            .map_err(|e| format!("Failed binding QUIC mesh client endpoint on {client_bind}: {e}"))?;
 
         Ok(Self {
-            endpoint,
+            server_endpoint,
+            client_endpoint,
             node_id,
             relay_url: Mutex::new(relay_url),
             provider,
@@ -302,16 +309,32 @@ impl QuinnMeshTransport {
     }
 }
 
-fn discover_outbound_ip() -> Option<IpAddr> {
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    // UDP connect sets routing interface without transmitting packets.
-    if sock.connect("192.0.2.1:80").is_ok() {
-        let ip = sock.local_addr().ok()?.ip();
-        if !ip.is_unspecified() && !ip.is_loopback() {
-            return Some(ip);
+fn discover_non_loopback_ips() -> Vec<IpAddr> {
+    let mut found = Vec::new();
+    let probe_targets = [
+        "192.0.2.1:80",
+        "8.8.8.8:80",
+        "1.1.1.1:80",
+        "192.168.1.1:80",
+        "10.0.0.1:80",
+        "172.16.0.1:80",
+    ];
+    for target in probe_targets {
+        let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+            continue;
+        };
+        // UDP connect queries OS routing table for active local interface without sending packets.
+        if sock.connect(target).is_ok() {
+            if let Ok(local) = sock.local_addr() {
+                let ip = local.ip();
+                let is_link_local = matches!(ip, IpAddr::V4(v4) if v4.is_link_local());
+                if !ip.is_unspecified() && !ip.is_loopback() && !is_link_local && !found.contains(&ip) {
+                    found.push(ip);
+                }
+            }
         }
     }
-    None
+    found
 }
 
 impl MeshTransport for QuinnMeshTransport {
@@ -324,15 +347,18 @@ impl MeshTransport for QuinnMeshTransport {
     }
 
     fn direct_addrs(&self) -> Vec<String> {
-        let port = match self.endpoint.local_addr() {
+        let port = match self.server_endpoint.local_addr() {
             Ok(addr) => addr.port(),
             Err(_) => return Vec::new(),
         };
-        let mut addrs = Vec::new();
-        if let Some(ip) = discover_outbound_ip() {
-            addrs.push(SocketAddr::new(ip, port).to_string());
+        let mut addrs: Vec<String> = discover_non_loopback_ips()
+            .into_iter()
+            .map(|ip| SocketAddr::new(ip, port).to_string())
+            .collect();
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port).to_string();
+        if !addrs.contains(&loopback) {
+            addrs.push(loopback);
         }
-        addrs.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port).to_string());
         addrs
     }
 
@@ -712,7 +738,7 @@ impl MeshState {
         let arc_tr = Arc::new(transport);
         let accept_task = spawn_accept_loop(
             &self.runtime,
-            arc_tr.endpoint.clone(),
+            arc_tr.server_endpoint.clone(),
             Arc::clone(&guard.host_target_port),
             Arc::clone(&guard.shutting_down),
         );
@@ -868,18 +894,20 @@ impl MeshState {
                 Err("No direct addresses listed in invite.".to_string())
             } else {
                 self.runtime.block_on(async {
-                    let mut last_err: Option<String> = None;
+                    let mut attempt_errors: Vec<String> = Vec::new();
                     let mut established: Option<(Connection, SocketAddr)> = None;
 
                     for addr in candidate_addrs {
-                        let connecting = match transport.endpoint.connect_with(
+                        let connecting = match transport.client_endpoint.connect_with(
                             client_cfg.clone(),
                             addr,
                             MESH_SNI_HOST,
                         ) {
                             Ok(c) => c,
                             Err(e) => {
-                                last_err = Some(e.to_string());
+                                let msg = format!("{addr}: connect_with error: {e}");
+                                eprintln!("[aidar-mesh] {msg}");
+                                attempt_errors.push(msg);
                                 continue;
                             }
                         };
@@ -890,22 +918,31 @@ impl MeshState {
                         .await
                         {
                             Ok(Ok(conn)) => {
+                                eprintln!("[aidar-mesh] Direct QUIC connected to {addr}");
                                 established = Some((conn, addr));
                                 break;
                             }
                             Ok(Err(e)) => {
-                                last_err = Some(e.to_string());
+                                let msg = format!("{addr}: QUIC handshake failed: {e}");
+                                eprintln!("[aidar-mesh] {msg}");
+                                attempt_errors.push(msg);
                             }
                             Err(_) => {
-                                last_err = Some(format!("Timed out dialing direct address {addr}"));
+                                let msg = format!(
+                                    "{addr}: timed out after {DIRECT_QUIC_TIMEOUT_MS}ms waiting for QUIC handshake"
+                                );
+                                eprintln!("[aidar-mesh] {msg}");
+                                attempt_errors.push(msg);
                             }
                         }
                     }
 
                     let (conn, connected_addr) = established.ok_or_else(|| {
-                        last_err.unwrap_or_else(|| {
+                        if attempt_errors.is_empty() {
                             "Direct QUIC connection failed across all candidate addresses.".to_string()
-                        })
+                        } else {
+                            attempt_errors.join("; ")
+                        }
                     })?;
 
                     let listener = TcpListener::bind("127.0.0.1:0")
@@ -1046,10 +1083,13 @@ impl MeshState {
             task.abort();
         }
         if let Some(transport) = guard.transport.take() {
-            let endpoint = transport.endpoint.clone();
+            let server_endpoint = transport.server_endpoint.clone();
+            let client_endpoint = transport.client_endpoint.clone();
             self.runtime.block_on(async move {
-                endpoint.close(0u32.into(), b"aidar shutdown");
-                let _ = tokio::time::timeout(Duration::from_secs(2), endpoint.wait_idle()).await;
+                server_endpoint.close(0u32.into(), b"aidar shutdown");
+                client_endpoint.close(0u32.into(), b"aidar shutdown");
+                let _ = tokio::time::timeout(Duration::from_secs(2), server_endpoint.wait_idle()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), client_endpoint.wait_idle()).await;
             });
         }
     }
@@ -1155,7 +1195,89 @@ mod tests {
         };
         assert!(decode_and_validate_invite_ticket(&encode_invite_ticket(&bad_code).unwrap(), now).is_err());
 
-        assert!(decode_and_validate_invite_ticket(&encoded, now + 301).is_err());
+        // Within 60s clock-skew grace window stays valid; past grace window is rejected
+        assert!(decode_and_validate_invite_ticket(&encoded, now + 301).is_ok());
+        assert!(decode_and_validate_invite_ticket(&encoded, now + 300 + CLOCK_SKEW_GRACE_SECONDS).is_err());
+    }
+
+    #[test]
+    fn non_loopback_lan_quic_tunnel_proxies_tcp_bytes_end_to_end() {
+        let lan_ips = discover_non_loopback_ips();
+        if lan_ips.is_empty() {
+            // Skip gracefully on isolated loopback-only CI hosts
+            return;
+        }
+
+        let mock_server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock target");
+        let target_port = mock_server.local_addr().unwrap().port();
+        let server_thread = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = mock_server.accept() {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = stream.read(&mut buf) {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nPONG:");
+                    let _ = stream.write_all(&buf[..n]);
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let host_mesh = MeshState::default();
+        let worker_mesh = MeshState::default();
+
+        let invite = host_mesh
+            .create_invite("135790".to_string(), target_port)
+            .expect("host create invite");
+
+        // Verify both server and client endpoints bound 0.0.0.0:0 (not 127.0.0.1:0)
+        {
+            let guard = host_mesh.inner.lock().unwrap();
+            let tr = guard.transport.as_ref().unwrap();
+            assert_eq!(
+                tr.server_endpoint.local_addr().unwrap().ip(),
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+            );
+            assert_eq!(
+                tr.client_endpoint.local_addr().unwrap().ip(),
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+            );
+        }
+
+        // Strip loopback 127.0.0.1 so Worker is forced to dial the non-loopback LAN IPv4 address
+        let mut parsed =
+            decode_and_validate_invite_ticket(&invite.invite_ticket, now_unix_seconds()).unwrap();
+        parsed.direct_addrs.retain(|a| !a.starts_with("127.0.0.1:"));
+        assert!(
+            !parsed.direct_addrs.is_empty(),
+            "expected at least one non-loopback LAN direct_addr"
+        );
+        let lan_only_ticket = encode_invite_ticket(&parsed).unwrap();
+
+        let conn_info = worker_mesh
+            .connect_invite(lan_only_ticket)
+            .expect("worker connect over non-loopback LAN IPv4");
+        assert_eq!(conn_info.transport_mode, "direct");
+        assert_eq!(conn_info.pairing_code, "135790");
+
+        let proxy_addr = conn_info
+            .local_proxy_url
+            .trim_start_matches("http://")
+            .to_string();
+        let mut client_tcp =
+            std::net::TcpStream::connect(&proxy_addr).expect("connect to local mesh proxy");
+        client_tcp
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client_tcp.write_all(b"LAN_PING").unwrap();
+        client_tcp.flush().unwrap();
+
+        let mut resp = [0u8; 64];
+        let n = client_tcp.read(&mut resp).expect("read proxied response");
+        let text = String::from_utf8_lossy(&resp[..n]);
+        assert!(text.contains("PONG:LAN_PING"), "unexpected LAN QUIC response: {text}");
+
+        worker_mesh.shutdown();
+        host_mesh.shutdown();
+        let _ = server_thread.join();
     }
 
     #[test]
